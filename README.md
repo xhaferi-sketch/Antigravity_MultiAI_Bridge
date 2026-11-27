@@ -171,3 +171,18 @@ Ky version solli rregullime thelbësore dhe certifikimin në mjedis real prodhim
 4. **Verifikim me Sukses të Plotë në Revit 2025 Villa MEP:**
    - Cikli u drejtua nga Hermes AI (`local-a7b4d9dc274fb4767bfe7680365bc942c496912a09e325ad5f362ac9dbe5ffef`) me Web 1 dhe Web 2 të kyçur në Google Gemini Neon High (`gemini1`, `gemini2`).
    - Të 14 portat RVT-0 deri RVT-13 u miratuan me `STATUS: PASSED`, kompilim me 0 gabime, certifikatë Authenticode e vlefshme, paketim `LOCALPERSONALAI_REVIT2025_DEPLOY=PASS`, dhe 17/17 teste të kaluara në `Phase4MultiOperationIntegrationTests`.
+
+
+---
+
+## 11. Selektori Live i Modeleve & Sovraniteti i Lock-ut (27 Nëntor 2026)
+
+Pa fshirë ose ndryshuar arkitekturën e mëparshme, u shtua kontrolli interaktiv dhe ruajtja deterministe e zgjedhjeve të përdoruesit:
+
+1. **Selektori Live (`SELEKTO_AI_MODEL.bat` & `mcp/select_ai_model.js`):**
+   - Lexon drejtpërdrejt nga DOM-i i shfletuesit opsionet live të modeleve dhe niveleve të arsyetimit (Gemini & Copilot), lejon zgjedhjen interaktive dhe e ruan lock-un në `.antigravity/bridge/model_locks.json` (`lockedByUser: true`).
+2. **Sovraniteti i Zgjedhjes së Përdoruesit (`mcp/pipeline/model_locks.js` & `.gemini/rules/model_locks_sovereignty.md`):**
+   - `mcp/engines/gemini_engine.js`, `mcp/engines/copilot_engine.js` dhe `mcp/server.js` respektojnë me përparësi absolute zgjedhjen e përdoruesit në `model_locks.json` (duke përfshirë nivelet `Medium` / `High` / `Think deeper`) dhe e raportojnë statusin në `mcp/dashboard.html` e `skills/run-cycle/SKILL.md`.
+   - Kur nuk ka lock manual në `model_locks.json`, ruhet default-i strikt elitar (`4 Neon (High)` / `GPT-5.6 Sol Think + Think deeper`).
+3. **Verifikimi:**
+   - Shtuar suita `mcp/tests/dynamic_model_locks.test.js` (bashkë me përditësimet e `mcp/tests/batch2_bridge_reliability.test.js`, `copilot_profile_isolation_and_model_lock.test.js`, `truthful_dashboard_and_strict_locks.test.js`): **123 passed, 0 failed**.
