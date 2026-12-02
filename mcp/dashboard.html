@@ -39,15 +39,15 @@
       <div>
         <div style="font-size: 12px; font-weight: bold; color: #93c5fd; margin-bottom: 6px;">🔵 LLOGARITË GEMINI PRO (Chat App):</div>
         <div style="display:flex; gap:10px; flex-wrap:wrap;">
-          <button style="background: #1d4ed8;" onclick="loginProfile('gemini1')">🔑 Login Gemini 1 (4 Neon (High))</button>
-          <button style="background: #1d4ed8;" onclick="loginProfile('gemini2')">🔑 Login Gemini 2 (4 Neon (High))</button>
-          <button style="background: #1d4ed8;" onclick="loginProfile('gemini3')">🔑 Login Gemini 3 (4 Neon (High))</button>
+          <button style="background: #1d4ed8;" onclick="loginProfile('gemini1')">🔑 Login Gemini 1</button>
+          <button style="background: #1d4ed8;" onclick="loginProfile('gemini2')">🔑 Login Gemini 2</button>
+          <button style="background: #1d4ed8;" onclick="loginProfile('gemini3')">🔑 Login Gemini 3</button>
         </div>
       </div>
 
-      <!-- Grupi 2: Google Search AI Mode (4 Carbon) -->
+      <!-- Grupi 2: Google Search AI Mode -->
       <div>
-        <div style="font-size: 12px; font-weight: bold; color: #6ee7b7; margin-bottom: 6px;">🟢 GOOGLE SEARCH AI MODE (Search AI (High)):</div>
+        <div style="font-size: 12px; font-weight: bold; color: #6ee7b7; margin-bottom: 6px;">🟢 GOOGLE SEARCH AI MODE:</div>
         <div style="display:flex; gap:10px; flex-wrap:wrap;">
           <button style="background: #047857;" onclick="loginProfile('google_search_1')">🔍 Login Search AI 1 (Llogaria 1)</button>
           <button style="background: #047857;" onclick="loginProfile('google_search_2')">🔍 Login Search AI 2 (Llogaria 2)</button>
@@ -83,29 +83,52 @@
   <div id="projectsGrid" class="grid"></div>
 
   <script>
-    const ENGINES = [
-      { v: 'google_search_1', l: '🔍 Google Search AI 1 (Search AI (High))' },
-      { v: 'google_search_2', l: '🔍 Google Search AI 2 (Search AI (High))' },
-      { v: 'google_search_3', l: '🔍 Google Search AI 3 (Search AI (High))' },
-      { v: 'gemini1', l: 'Gemini 1 (4 Neon (High))' },
-      { v: 'gemini2', l: 'Gemini 2 (4 Neon (High))' },
-      { v: 'gemini3', l: 'Gemini 3 (4 Neon (High))' },
-      { v: 'web1',    l: 'M365 Web 1 (Think Deeper)' },
-      { v: 'web2',    l: 'M365 Web 2 (Think Deeper)' },
+    const BASE_ENGINES = [
+      { v: 'google_search_1', l: '🔍 Google Search AI 1' },
+      { v: 'google_search_2', l: '🔍 Google Search AI 2' },
+      { v: 'google_search_3', l: '🔍 Google Search AI 3' },
+      { v: 'gemini1', l: 'Gemini 1' },
+      { v: 'gemini2', l: 'Gemini 2' },
+      { v: 'gemini3', l: 'Gemini 3' },
+      { v: 'web1',    l: 'M365 Web 1' },
+      { v: 'web2',    l: 'M365 Web 2' },
       { v: 'antigravity', l: '⚡ Antigravity (Local)' }
     ];
 
-    const PLANNER_ENGINES = [
-      { v: 'google_search_1', l: '🔍 Google Search AI 1 (Search AI (High))' },
-      { v: 'google_search_2', l: '🔍 Google Search AI 2 (Search AI (High))' },
-      { v: 'google_search_3', l: '🔍 Google Search AI 3 (Search AI (High))' },
-      { v: 'gemini1', l: 'Gemini 1 (4 Neon (High))' },
-      { v: 'gemini2', l: 'Gemini 2 (4 Neon (High))' },
-      { v: 'gemini3', l: 'Gemini 3 (4 Neon (High))' },
-      { v: 'web1',    l: 'M365 Web 1 (Think Deeper)' },
-      { v: 'web2',    l: 'M365 Web 2 (Think Deeper)' },
-      { v: 'antigravity', l: '⚡ Antigravity (Local)' }
-    ];
+    let latestTabsMap = {};
+
+    function formatEngineOptionLabel(baseEngine, tabsMap) {
+      if (!baseEngine || baseEngine.v === 'antigravity') return baseEngine ? baseEngine.l : '';
+      const t = tabsMap && tabsMap[baseEngine.v];
+      if (!t) return baseEngine.l + ' (Pa kyçur)';
+      const rawModel = String(t.model || '').trim();
+      const hasLiveModel = Boolean(rawModel && rawModel !== '-' && !/duke u verifikuar/i.test(rawModel));
+      const rawLock = String(t.lockedModel || '').replace(/\s*🔒\s*$/, '').trim();
+      const rawDiscovered = String(t.discoveredModels || '').trim();
+      if (hasLiveModel && rawLock && rawModel !== rawLock) {
+        return `${baseEngine.l} (${rawModel} | Kyçur: ${rawLock})`;
+      }
+      if (hasLiveModel) {
+        return `${baseEngine.l} (${rawModel})`;
+      }
+      if (rawLock) {
+        return `${baseEngine.l} (Kyçur: ${rawLock})`;
+      }
+      if (rawDiscovered && rawDiscovered !== '-') {
+        return `${baseEngine.l} (Ueb: ${rawDiscovered.slice(0, 60)})`;
+      }
+      return `${baseEngine.l} (${t.open ? 'Duke u verifikuar...' : 'Pa kyçur'})`;
+    }
+
+    function refreshEngineSelectLabels(tabsMap) {
+      const selects = document.querySelectorAll('#projectsGrid select[data-engine-select="1"]');
+      selects.forEach(function(sel) {
+        Array.from(sel.options).forEach(function(opt) {
+          const base = BASE_ENGINES.find(function(e) { return e.v === opt.value; });
+          if (base) opt.textContent = formatEngineOptionLabel(base, tabsMap);
+        });
+      });
+    }
 
     const GEMINI_TEMP_CHAT_TABS = new Set(['gemini1', 'gemini2', 'gemini3']);
     const COPILOT_TEMP_CHAT_TABS = new Set(['web1', 'web2']);
@@ -121,12 +144,13 @@
 
     function buildSelect(id, selected, includeOff = false, isPlanner = false, onChangeCall = '') {
       let opts = includeOff ? `<option value="off" ${selected === 'off' ? 'selected' : ''}>🚫 Off (Skip)</option>` : '';
-      const list = isPlanner ? PLANNER_ENGINES : ENGINES;
+      const list = BASE_ENGINES;
       for (const e of list) {
-        opts += `<option value="${e.v}" ${selected === e.v ? 'selected' : ''}>${e.l}</option>`;
+        const label = formatEngineOptionLabel(e, latestTabsMap);
+        opts += `<option value="${e.v}" ${selected === e.v ? 'selected' : ''}>${escapeHtml(label)}</option>`;
       }
       const onch = onChangeCall ? ` onchange="${onChangeCall}"` : '';
-      return `<select id="${id}"${onch}>${opts}</select>`;
+      return `<select id="${id}" data-engine-select="1"${onch}>${opts}</select>`;
     }
 
     function escapeAttr(str) {
@@ -146,6 +170,47 @@
 
     let lastProjectsJson = '';
 
+    function buildModelLockControlHtml(tabKey, t) {
+      const lockable = ['gemini1', 'gemini2', 'gemini3', 'web1', 'web2'];
+      if (!lockable.includes(tabKey)) return '';
+      const currentLocked = String(t.lockedModel || '').replace(/\s*🔒\s*$/, '').trim();
+      const options = [];
+      const seen = new Set();
+      const addOpt = (val, label) => {
+        const key = String(val || '').trim();
+        if (seen.has(key)) return;
+        seen.add(key);
+        options.push({ val: key, label: label || key });
+      };
+      addOpt('', '🔓 Pa kyçur (Default / Auto)');
+      if (tabKey.startsWith('gemini')) {
+        const base = '4 ' + 'Neon';
+        for (const lvl of ['High', 'Medium', 'Low']) {
+          addOpt(base + ' (' + lvl + ')', '🔒 ' + base + ' (' + lvl + ')');
+        }
+      } else {
+        addOpt('Think deeper', '🔒 Think deeper');
+        addOpt('GPT-5.6 Sol Think', '🔒 GPT-5.6 Sol Think');
+      }
+      const rawDisc = String(t.discoveredModels || '').trim();
+      if (rawDisc && rawDisc !== '-') {
+        rawDisc.split('|').map(sec => sec.trim()).filter(sec => sec && !/^thinking:/i.test(sec)).forEach(sec => {
+          sec.split(/[,;]+/).map(s => s.trim()).filter(Boolean).forEach(item => {
+            if (item.length <= 64) {
+              addOpt(item, '🌐 ' + item);
+            }
+          });
+        });
+      }
+      if (currentLocked) addOpt(currentLocked, '🔒 ' + currentLocked);
+      const optsHtml = options.map(o => `<option value="${escapeAttr(o.val)}" ${o.val === currentLocked ? 'selected' : ''}>${escapeHtml(o.label)}</option>`).join('');
+      return `
+            <div style="margin-top:8px; display:flex; gap:6px; align-items:center;">
+              <select id="lock-sel-${escapeAttr(tabKey)}" onchange="saveTabModelLock('${escapeAttr(tabKey)}')" style="flex:1; font-size:12px;">${optsHtml}</select>
+              <button class="sec" style="padding:5px 9px; font-size:12px; white-space:nowrap;" onclick="saveTabModelLock('${escapeAttr(tabKey)}')">🔒 Ruaj Modelin</button>
+            </div>`;
+    }
+
     async function loadState() {
       let data = null;
       try {
@@ -156,7 +221,9 @@
         return;
       }
 
-      document.getElementById('tabsGrid').innerHTML = Object.entries(data.tabs).map(([k, t]) => {
+      latestTabsMap = (data && data.tabs) || {};
+
+      document.getElementById('tabsGrid').innerHTML = Object.entries(latestTabsMap).map(([k, t]) => {
         const isErr = t.auth === 'AUTH_EXPIRED' || t.auth === 'BROWSER_ERROR' || t.auth === 'ACCOUNT_PICKER';
         const badgeCls = isErr ? 'err' : (t.auth === 'ACTIVE' ? 'ok' : (t.open ? 'ok' : 'idle'));
         const authLabel = t.auth === 'ACCOUNT_PICKER' ? 'PICK ACCOUNT (Zgjidh 1)' : (t.auth === 'ACTIVE' ? 'ACTIVE (Logged in)' : t.auth);
@@ -177,6 +244,7 @@
             <div style="font-size:13px; margin:4px 0;">Modeli aktiv: <b>${escapeHtml(t.model || '-')}</b></div>
             ${t.lockedModel ? `<div style="font-size:12px; color:#6ee7b7; margin:2px 0;">Zgjedhur nga User: <b>${escapeHtml(t.lockedModel)}</b></div>` : ''}
             <div style="font-size:11px; color:#94a3b8; margin:4px 0; word-break:break-word;">Modelet në ueb: <i>${escapeHtml(t.discoveredModels && t.discoveredModels !== '-' ? t.discoveredModels : 'Ende pa zbuluar')}</i></div>
+            ${buildModelLockControlHtml(k, t)}
             <div style="font-size:13px;">Projekti aktiv: <b>${escapeHtml(t.activeProject)}</b></div>
             <div style="margin-top:10px; display:flex; gap:8px;">
               <button style="flex:1; background: #0284c7;" onclick="loginProfile('${escapeAttr(k)}')">👁️ Hap / Login (${escapeHtml(profileName)})</button>
@@ -245,6 +313,7 @@
           `;
         }).join('');
       }
+      refreshEngineSelectLabels(latestTabsMap);
     }
 
     async function saveRouting(projectRoot, idx) {
@@ -422,6 +491,37 @@
         delete inFlightTempChat[tabId];
         if (inputEl) inputEl.disabled = false;
         loadState();
+      }
+    }
+
+    async function saveTabModelLock(tabId) {
+      const sel = document.getElementById('lock-sel-' + tabId);
+      if (!sel) return;
+      const val = String(sel.value || '').trim();
+      let payload = { action: 'set_model_lock', tabId: tabId, clear: !val };
+      if (val) {
+        const m = val.match(/^(.+?)\s*\((High|Medium|Low|Fast|Quick)\)$/i);
+        if (m) {
+          payload.modelLabel = m[1].trim();
+          payload.reasoningLabel = m[2].trim();
+          payload.reasoning = m[2].toLowerCase();
+        } else {
+          payload.modelLabel = val;
+          payload.reasoningLabel = '';
+          payload.reasoning = tabId.startsWith('web') ? 'custom' : '';
+        }
+      }
+      try {
+        const res = await fetch('/api/save-routing', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload)
+        });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error((data && data.error) || ('HTTP ' + res.status));
+        await loadState();
+      } catch (err) {
+        alert('Gabim gjate ruajtjes se modelit: ' + (err && err.message ? err.message : String(err)));
       }
     }
 

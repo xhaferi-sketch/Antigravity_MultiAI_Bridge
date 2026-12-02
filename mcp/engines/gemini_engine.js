@@ -106,7 +106,7 @@ function classifyAttachmentHandshakeStrict(text) {
     return { ok: false, code: 'PROMPT_ECHO' };
   }
   const clean = normalized.normalize('NFKC').toLowerCase().replace(/[’‘]/g, "'").replace(/[^\p{L}\p{N}' ]+/gu, ' ').replace(/\s+/g, ' ').trim();
-  const positive = /(^|\b)(ok|e lexova|lexova|jam gati|gati|ready|received|read it|file received|attachment received)(\b|$)/i.test(clean);
+  const positive = /(^|\b)(ok|okej|po|e lexova|lexova|u lexua|lexuar|kuptova|konfirmoj|jam gati|gati|vazhdojme|ready|received|read|understood|confirmed|acknowledged)(\b|$)/i.test(clean);
   if (!positive) return { ok: false, code: 'SEARCH_AI_ATTACHMENT_HANDSHAKE_UNVERIFIED' };
   return { ok: true, code: 'SEARCH_AI_ATTACHMENT_HANDSHAKE_ACCEPTED' };
 }
@@ -1008,8 +1008,9 @@ function createGeminiEngine(runtimeContext) {
             (customModelNorm && combined.includes(customModelNorm)) ||
             (customModelBare && customModelBare.length >= 3 && combined.includes(customModelBare)) ||
             menuRe.test(combined);
+          const disqualifiedLow = customReasonNorm !== 'low' && /\b(?:low|fast|flash|lite|quick)\b/i.test(combined);
           const hasCustomReason = !customReasonNorm || combined.includes(customReasonNorm);
-          return { text: text, aria: aria, active: Boolean(hasCustomModel && hasCustomReason) };
+          return { text: text, aria: aria, active: Boolean(hasCustomModel && hasCustomReason), modelActive: Boolean(hasCustomModel && !disqualifiedLow) };
         }
         const isNeonHighAria = /currently\s*neon\s*high/i.test(aria);
         const isNeonHighText = /neon[\s\n]+high/i.test(text);
@@ -1020,7 +1021,8 @@ function createGeminiEngine(runtimeContext) {
         return {
           text: text,
           aria: aria,
-          active: Boolean(isStrictHigh)
+          active: Boolean(isStrictHigh),
+          modelActive: Boolean(isStrictHigh)
         };
       };
 
@@ -1043,6 +1045,18 @@ function createGeminiEngine(runtimeContext) {
       if (!trigger) return { ok: false, code: 'MODEL_TRIGGER_TIMEOUT' };
 
       let state = readTriggerState(trigger);
+      let menuVerifiedReason = !isCustom || !customReasonNorm || state.active;
+      let thinkMenuMissing = false;
+      const observedMenuLabels = [];
+      const pushObserved = function(list) {
+        (list || []).forEach(function(el) {
+          const line = String((el && (el.innerText || el.getAttribute && el.getAttribute('aria-label'))) || '').split(/\r?\n/)[0].trim();
+          if (line && !/thinking level|reasoning level|niveli i mendimit/i.test(line) && !observedMenuLabels.includes(line)) {
+            observedMenuLabels.push(line);
+          }
+        });
+      };
+
       await dismissOverlays();
       if (!state.active) {
         trigger.click();
@@ -1052,6 +1066,7 @@ function createGeminiEngine(runtimeContext) {
         const options = menus.flatMap(function(m) {
           return Array.from(m.querySelectorAll('[role="menuitemradio"], [role="menuitem"], [role="option"]'));
         }).filter(actionable);
+        pushObserved(options);
 
         const neonMatches = options.filter(function(el) {
           const txt = normalize((el.innerText || '') + ' ' + (el.getAttribute('aria-label') || ''));
@@ -1102,6 +1117,7 @@ function createGeminiEngine(runtimeContext) {
           thinkItem.click();
           await sleep(500);
           const subOptions = Array.from(document.querySelectorAll('gem-menu-item, [role="menuitemradio"], [role="menuitem"], [role="option"]')).filter(actionable);
+          pushObserved(subOptions);
           const desiredOption = isCustom
             ? (subOptions.find(function(el) {
                 const txt = normalize((el.innerText || '') + ' ' + (el.getAttribute('aria-label') || ''));
@@ -1117,24 +1133,43 @@ function createGeminiEngine(runtimeContext) {
           }
           if (desiredOption) {
             desiredOption.click();
+            menuVerifiedReason = true;
             await sleep(500);
+          }
+        } else if (isCustom && customReasonNorm && !thinkItem) {
+          const flatReason = Array.from(document.querySelectorAll('gem-menu-item, [role="menuitemradio"], [role="menuitem"], [role="option"]'))
+            .filter(actionable)
+            .find(function(el) {
+              const txt = normalize((el.innerText || '') + ' ' + (el.getAttribute('aria-label') || ''));
+              return txt === customReasonNorm || txt.includes(customReasonNorm);
+            }) || null;
+          if (flatReason) {
+            flatReason.click();
+            menuVerifiedReason = true;
+            await sleep(500);
+          } else {
+            thinkMenuMissing = true;
           }
         }
 
         await dismissOverlays();
         await sleep(400);
 
+        const isTriggerConfirmed = function(st) {
+          return Boolean(st && (st.active || (isCustom && st.modelActive && (menuVerifiedReason || thinkMenuMissing))));
+        };
+
         let pollActiveStart = Date.now();
         while (Date.now() - pollActiveStart < 8000) {
           trigger = findTrigger();
           if (trigger) {
             state = readTriggerState(trigger);
-            if (state.active) break;
+            if (isTriggerConfirmed(state)) break;
           }
           await sleep(400);
         }
         if (!trigger) return { ok: false, code: 'MODEL_SELECTION_UNVERIFIED', debug: 'NO_TRIGGER' };
-        if (!state.active) return { ok: false, code: 'MODEL_SELECTION_UNVERIFIED', debug: { text: state.text, aria: state.aria } };
+        if (!isTriggerConfirmed(state)) return { ok: false, code: 'MODEL_SELECTION_UNVERIFIED', debug: { text: state.text, aria: state.aria } };
         await dismissOverlays();
       }
 
@@ -1143,20 +1178,26 @@ function createGeminiEngine(runtimeContext) {
         trigger = findTrigger();
         if (!trigger) return { ok: false, code: 'MODEL_STABILITY_FAILED' };
         state = readTriggerState(trigger);
-        if (!state.active) return { ok: false, code: 'MODEL_STABILITY_FAILED' };
+        if (!(state.active || (isCustom && state.modelActive && (menuVerifiedReason || thinkMenuMissing)))) {
+          return { ok: false, code: 'MODEL_STABILITY_FAILED' };
+        }
         stablePolls++;
         if (i < 1) await sleep(500);
       }
       await dismissOverlays();
 
+      const liveTriggerText = (state && (state.text || state.aria)) || '';
       return {
         ok: true,
         verified: true,
         family: required.family,
         modelLabel: required.modelLabel,
-        displayLabel: required.displayLabel,
+        displayLabel: (thinkMenuMissing && !menuVerifiedReason && liveTriggerText)
+          ? (state.text ? state.text.replace(/\s+/g, ' ').trim() : required.displayLabel)
+          : required.displayLabel,
+        discoveredSummary: observedMenuLabels.join(', '),
         reasoning: required.reasoning,
-        reasoningSource: required.reasoningSource,
+        reasoningSource: thinkMenuMissing && !menuVerifiedReason ? 'ui-no-reasoning-submenu' : required.reasoningSource,
         stablePolls: stablePolls,
         thinkingSelectorRequired: false
       };
@@ -1180,24 +1221,26 @@ function createGeminiEngine(runtimeContext) {
       throw new Error(receipt && receipt.code ? receipt.code : 'MODEL_SELECTION_UNVERIFIED');
     }
 
+    const resolvedDisplayLabel = receipt.displayLabel || activeContract.displayLabel;
+    const resolvedReasoningSource = receipt.reasoningSource || activeContract.reasoningSource;
     geminiModelReceipts[tabKey] = {
       verified: true,
       family: activeContract.family,
       modelLabel: activeContract.modelLabel,
-      displayLabel: activeContract.displayLabel,
+      displayLabel: resolvedDisplayLabel,
       reasoning: activeContract.reasoning,
-      reasoningSource: activeContract.reasoningSource,
-      stablePolls: 2,
+      reasoningSource: resolvedReasoningSource,
+      stablePolls: receipt.stablePolls || 2,
       thinkingSelectorRequired: false,
       customLocked: Boolean(activeContract.customLocked)
     };
 
-    tabActiveModel[tabKey] = activeContract.displayLabel;
-    tabDiscoveredModels[tabKey] = activeContract.menuLabel;
+    tabActiveModel[tabKey] = resolvedDisplayLabel;
+    tabDiscoveredModels[tabKey] = receipt.discoveredSummary || activeContract.menuLabel;
 
     console.error('[MODEL_STATE_OBSERVED] tabKey=' + tabKey + ' model=' + activeContract.modelLabel + ' reasoning=' + activeContract.reasoning);
     console.error('[MODEL_STATE_VERIFIED] tabKey=' + tabKey + ' receipt=' + JSON.stringify(geminiModelReceipts[tabKey]));
-    return activeContract.displayLabel;
+    return resolvedDisplayLabel;
   }
 
   async function handleDiagnostics(args) {

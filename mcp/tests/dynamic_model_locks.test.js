@@ -159,6 +159,17 @@ test('gemini_engine enforces custom user lock (4 Neon Medium) in DOM and fails c
     assert.equal(clickedMedium, true);
     assert.equal(selectedLevel, 'Medium');
     assert.equal(activeModels.gemini1, '4 Neon (Medium)');
+
+    // Also verify case where Google's closed trigger pill renders "GeminiNeon" / "currently Gemini Neon"
+    // without printing "Medium" on the closed pill after Medium was selected or when Thinking level is merged.
+    triggerEl.innerText = 'GeminiNeon';
+    triggerEl._attrs['aria-label'] = 'Open mode picker, currently Gemini Neon';
+    clickedMedium = false;
+    menuMode = 'closed';
+    const resPillWithoutReason = await engine.ensureGeminiNeonModel(mockFrame, 'gemini1', { locksPath: locksPath, timeoutMs: 1000 });
+    assert.equal(resPillWithoutReason, '4 Neon (Medium)');
+    assert.equal(clickedMedium, true);
+    assert.ok(discovered.gemini1.includes('Deeper analysis'), 'Should populate real discovered menu options');
   } finally {
     global.document = prevDoc;
     global.window = prevWin;

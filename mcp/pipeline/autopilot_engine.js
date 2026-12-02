@@ -4,6 +4,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
+const {
+  parseNeedFilesResponse,
+  resolveRequestedProjectFiles,
+  partitionNeedFilesIntoChunks,
+  buildSearchAiCleanPrompt: defaultBuildSearchAiCleanPrompt
+} = require('../engines/google_search_engine');
 
 function notifyWhatsApp(msg) {
   try {
@@ -628,6 +634,92 @@ const TEXT_BUNDLE_DENIED_EXTENSIONS = new Set([
   '.otf', '.eot', '.class', '.jar', '.war', '.rvt', '.rfa', '.ifc', '.dwg', '.dxf'
 ]);
 
+function parseGitIgnorePatterns(cleanRoot) {
+  const gitignorePath = path.join(cleanRoot, '.gitignore');
+  if (!fs.existsSync(gitignorePath)) return [];
+  try {
+    const raw = fs.readFileSync(gitignorePath, 'utf8');
+    const patterns = [];
+    for (const rawLine of raw.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line || line.startsWith('#') || line.startsWith('!')) continue;
+      let pat = line.replace(/^\.\//, '').replace(/\/+$/, '');
+      const anchored = pat.startsWith('/');
+      if (anchored) pat = pat.slice(1);
+      if (!pat) continue;
+      const escaped = pat
+        .replace(/[.+^${}()|[\]\\]/g, '\\$&')
+        .replace(/\*\*/g, '__GLOBSTAR__')
+        .replace(/\*/g, '[^/]*')
+        .replace(/\?/g, '[^/]')
+        .replace(/__GLOBSTAR__/g, '.*');
+      const hasSlash = pat.includes('/');
+      const regex = (anchored || hasSlash)
+        ? new RegExp('^' + escaped + '(?:/.*)?$', 'i')
+        : new RegExp('(?:^|/)' + escaped + '(?:/.*)?$', 'i');
+      patterns.push(regex);
+    }
+    return patterns;
+  } catch (_) {
+    return [];
+  }
+}
+
+function createWorkspaceFilter(projectRoot) {
+  const cleanRoot = fs.realpathSync(path.resolve(projectRoot));
+  const hasGit = fs.existsSync(path.join(cleanRoot, '.git'));
+  let gitFiles = null;
+  let gitDirs = null;
+
+  if (hasGit) {
+    try {
+      const res = spawnSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z'], {
+        cwd: cleanRoot,
+        encoding: 'buffer',
+        windowsHide: true,
+        maxBuffer: 32 * 1024 * 1024,
+        timeout: 4000
+      });
+      if (res && res.status === 0 && Buffer.isBuffer(res.stdout)) {
+        const rawList = res.stdout.toString('utf8').split('\0').filter(Boolean);
+        gitFiles = new Set();
+        gitDirs = new Set();
+        for (const item of rawList) {
+          const norm = item.replace(/\\/g, '/').replace(/^\.\//, '');
+          if (!norm) continue;
+          gitFiles.add(norm);
+          const parts = norm.split('/');
+          for (let i = 1; i < parts.length; i++) {
+            gitDirs.add(parts.slice(0, i).join('/'));
+          }
+        }
+      }
+    } catch (_) {
+      gitFiles = null;
+      gitDirs = null;
+    }
+  }
+
+  const ignorePatterns = gitFiles ? [] : parseGitIgnorePatterns(cleanRoot);
+
+  function isIgnored(relPath, isDirectory) {
+    const norm = String(relPath || '').replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '');
+    if (!norm) return false;
+    const segs = norm.toLowerCase().split('/');
+    if (segs.some(function(s) { return TEXT_BUNDLE_DENIED_DIRECTORIES.has(s); })) return true;
+    if (gitFiles) {
+      return isDirectory ? !gitDirs.has(norm) : !gitFiles.has(norm);
+    }
+    return ignorePatterns.some(function(rx) { return rx.test(norm); });
+  }
+
+  return {
+    cleanRoot: cleanRoot,
+    usesGitIndex: Boolean(gitFiles),
+    isIgnored: isIgnored
+  };
+}
+
 const ADAPTIVE_HALVING_CODES = new Set([
   'BATCH_OUTPUT_INCOMPLETE',
   'BATCH_TARGET_MISSING',
@@ -838,6 +930,7 @@ function compactWorkspaceContent(rel, content, maxBytes, classification) {
 function buildBudgetedWorkspaceBundle(projectRoot, opts) {
   opts = opts || {};
   const cleanRoot = fs.realpathSync(path.resolve(projectRoot));
+  const workspaceFilter = createWorkspaceFilter(cleanRoot);
   const mode = PACK_MODES[opts.mode] ? opts.mode : PACK_MODES.PLANNING_FULL;
   const defaultModeBudget = mode === PACK_MODES.RETRY_COMPACT ? 160 * 1024 : 256 * 1024;
   const budget = Math.min(512 * 1024, Math.max(4096, Number(opts.budgetBytes || defaultModeBudget)));
@@ -864,14 +957,14 @@ function buildBudgetedWorkspaceBundle(projectRoot, opts) {
       try { real = fs.realpathSync(full); } catch (_) { excluded.push({ rel: rel, reason: 'UNRESOLVED' }); continue; }
       if (real !== cleanRoot && !real.startsWith(cleanRoot + path.sep)) { excluded.push({ rel: rel, reason: 'SYMLINK_ESCAPE' }); continue; }
       if (ent.isDirectory()) {
-        const denied = rel.split('/').some(function(segment) { return TEXT_BUNDLE_DENIED_DIRECTORIES.has(segment.toLowerCase()); });
-        if (denied && !targets.has(rel)) { excluded.push({ rel: rel, reason: 'GENERATED_DIRECTORY' }); continue; }
+        if (workspaceFilter.isIgnored(rel, true) && !targets.has(rel)) { excluded.push({ rel: rel, reason: 'GENERATED_DIRECTORY' }); continue; }
         walk(full);
         continue;
       }
       let st;
       try { st = fs.statSync(real); } catch (_) { continue; }
       if (!st.isFile()) { excluded.push({ rel: rel, reason: 'NON_REGULAR' }); continue; }
+      if (workspaceFilter.isIgnored(rel, false) && !targets.has(rel)) { excluded.push({ rel: rel, reason: 'GENERATED' }); continue; }
       const isTestPath = isWorkspaceTestPath(rel);
       const testBase = path.posix.basename(rel).toLowerCase();
       const testForTarget = isTestPath && (
@@ -1090,6 +1183,7 @@ function extractRepositorySignals(rel, text) {
 
 function scanRepositoryUniversal(projectRoot) {
   const cleanRoot = fs.realpathSync(path.resolve(projectRoot));
+  const workspaceFilter = createWorkspaceFilter(cleanRoot);
   const files = [];
   const excluded = [];
 
@@ -1105,12 +1199,15 @@ function scanRepositoryUniversal(projectRoot) {
       try { real = fs.realpathSync(full); } catch (_) { continue; }
       if (real !== cleanRoot && !real.startsWith(cleanRoot + path.sep)) continue;
       if (ent.isDirectory()) {
-        const segs = rel.toLowerCase().split('/');
-        if (segs.some(function(s) { return TEXT_BUNDLE_DENIED_DIRECTORIES.has(s); })) {
+        if (workspaceFilter.isIgnored(rel, true)) {
           excluded.push({ path: ent.name, rel: rel, reason: 'IGNORED_DIRECTORY' });
           continue;
         }
         walk(full);
+        continue;
+      }
+      if (workspaceFilter.isIgnored(rel, false)) {
+        excluded.push({ path: ent.name, rel: rel, reason: 'IGNORED_FILE' });
         continue;
       }
       let st;
@@ -1329,6 +1426,63 @@ function buildFinalPlanningContext(args) {
   return {
     text: text,
     bytes: Buffer.byteLength(text)
+  };
+}
+
+function buildAskFirstArchitectureContext(args) {
+  args = args || {};
+  const cleanRoot = args.projectRoot ? path.resolve(args.projectRoot) : '';
+  const scan = args.scan || { files: [], projectRoot: cleanRoot };
+  const repoMap = args.repoMap ? args.repoMap.text : '';
+  const req = String(args.userRequest || '').trim();
+  const embeddedSpecs = String(args.embeddedSpecs || '').trim();
+  const maxBytes = Math.max(32 * 1024, Number(args.maxBytes || 120 * 1024));
+
+  const sigLines = [];
+  let sigBytes = 0;
+  const sigBudget = Math.min(48 * 1024, Math.floor(maxBytes * 0.45));
+  for (const f of (scan.files || [])) {
+    if (f.generatedScore > 0 || f.sourceScore === 0 || !cleanRoot) continue;
+    const abs = path.join(cleanRoot, f.path);
+    if (!fs.existsSync(abs)) continue;
+    try {
+      const content = fs.readFileSync(abs, 'utf8');
+      const lines = content.split(/\r?\n/);
+      const picked = [];
+      for (let i = 0; i < lines.length && picked.length < 25; i++) {
+        const line = lines[i];
+        if (/^\s*(?:async\s+)?def\s+|^\s*class\s+|^\s*(?:export\s+)?(?:async\s+)?function\s+|^\s*(?:public|private|internal|protected)\s+(?:static\s+)?(?:async\s+)?[A-Za-z0-9_<>\[\]]+\s+[A-Za-z0-9_]+\s*\(/.test(line)) {
+          picked.push(line.trim());
+        }
+      }
+      if (picked.length > 0) {
+        const block = '### ' + f.path + NL + picked.join(NL);
+        const bLen = Buffer.byteLength(block + NL, 'utf8');
+        if (sigBytes + bLen > sigBudget) break;
+        sigLines.push(block);
+        sigBytes += bLen;
+      }
+    } catch (_) {}
+  }
+
+  const parts = [
+    '=== ASK-FIRST PLANNING CONTEXT (RAUNDI 1: KERKESA + ARKITEKTURA) ===',
+    'USER REQUEST:',
+    req || 'Analizo dhe planifiko ndryshimet.',
+    ''
+  ];
+  if (embeddedSpecs) {
+    parts.push(truncateUtf8(embeddedSpecs, Math.floor(maxBytes * 0.3)), '');
+  }
+  parts.push(truncateUtf8(repoMap, Math.floor(maxBytes * 0.35)), '');
+  if (sigLines.length > 0) {
+    parts.push('=== MODULE SIGNATURES (FUNCTIONS / CLASSES) ===', sigLines.join(NL + NL));
+  }
+
+  const text = truncateUtf8(parts.join(NL), maxBytes);
+  return {
+    text: text,
+    bytes: Buffer.byteLength(text, 'utf8')
   };
 }
 
@@ -1779,9 +1933,9 @@ function getFailoverEngines(primaryEngine, excludedSet, runtimeContext) {
 
   let pool = [];
   if (primary === 'gemini2') {
-    pool = ['gemini3', 'gemini1', 'web2'];
+    pool = ['gemini1', 'web2'];
   } else if (primary === 'gemini1') {
-    pool = ['gemini2', 'gemini3', 'web2'];
+    pool = ['gemini2', 'web2'];
   } else if (primary === 'gemini3') {
     pool = ['gemini1', 'gemini2', 'web2'];
   } else if (primary === 'google_search_2') {
@@ -1812,7 +1966,7 @@ function isEngineFailoverEligible(code) {
   if (/CYCLE_CANCELLED|PLAN_NO_VALID_TARGETS/i.test(text)) {
     return false;
   }
-  return /RATE_LIMIT|QUOTA|TIMEOUT|STALL|AUTH_EXPIRED|MODEL_LOCK|CRITICAL_MODEL|SERVICE_ERROR|REFUSED|EMPTY_RESPONSE|UNAVAILABLE|DISPATCH|BATCH_SYNTAX_OR_QUICK_CHECK_FAILED|429|503|502|ECONNRESET|ETIMEDOUT|TARGET_CLOSED|BROWSER/i.test(text);
+  return /RATE_LIMIT|QUOTA|TIMEOUT|STALL|AUTH_EXPIRED|MODEL_LOCK|CRITICAL_MODEL|SERVICE_ERROR|REFUSAL|REFUSED|ROLLED_BACK|CONVERSATION_RESET|EMPTY_RESPONSE|UNAVAILABLE|DISPATCH|BATCH_SYNTAX_OR_QUICK_CHECK_FAILED|429|503|502|ECONNRESET|ETIMEDOUT|TARGET_CLOSED|BROWSER/i.test(text);
 }
 
 /**
@@ -2013,6 +2167,9 @@ function createAutopilotEngine(deps) {
         }, opts));
       } catch (err) {
         const msg = String((err && err.message) || err);
+        if (engine.startsWith('google_search_') && opts.allowCrossTabFailover !== true) {
+          throw err;
+        }
         if (!isEngineFailoverEligible(msg)) throw err;
         state.failedEngines.add(engine);
         const next = getFailoverEngines(engine, state.failedEngines, runtimeContext)[0];
@@ -2051,27 +2208,12 @@ function createAutopilotEngine(deps) {
     job.currentBatchId = batch.batchId;
     job.currentTargets = expectedTargets.slice();
     job.bytesInContext = context.bytes;
-
-    if (!transport.inline && engine.startsWith('gemini')) {
-      const handshakeFn = runtimeContext.runGeminiAttachmentIngestHandshake || defaultRunGeminiAttachmentIngestHandshake;
-      const hs = await handshakeFn({
-        tabKey: engine,
-        projectRoot: state.scan.projectRoot,
-        attachmentPath: attachmentPath,
-        batchId: batch.batchId,
-        reasoningLevel: 'high',
-        modelTier: state.activeGeminiModelTier || 'neon',
-        forceFreshChat: true
-      });
-      job.handshakeStatus = (hs && hs.status) || 'VERIFIED';
-    } else {
-      job.handshakeStatus = 'INLINE_SKIPPED';
-    }
+    job.handshakeStatus = transport.inline ? 'INLINE_SKIPPED' : 'SINGLE_STEP_DIRECT';
 
     let output = await dispatchChunkedEngineTurn(engine, state.scan.projectRoot, prompt, transport.inline ? null : attachmentPath, {
-      forceFreshChat: transport.inline || !engine.startsWith('gemini'),
+      forceFreshChat: true,
       useProvidedBundle: !transport.inline,
-      disableInternalRetry: engine.startsWith('gemini'),
+      disableInternalRetry: false,
       reasoningLevel: 'high',
       modelTier: state.activeGeminiModelTier || 'neon'
     });
@@ -2121,14 +2263,17 @@ function createAutopilotEngine(deps) {
       if (repairOpts.brokenExcerpt && (!transport.inline || engine.startsWith('google_search_'))) {
         try {
           repairAttachment = path.join(exchangeDir, 'repair_' + String(batch.batchId || '1').replace(/[^a-zA-Z0-9_-]/g, '_') + '_ctx.txt');
-          fs.writeFileSync(repairAttachment, [detail, '', repairOpts.brokenExcerpt, '', 'TARGETS: ' + retryTargets.join(', ')].join(NL), 'utf8');
+          const repairBody = repairOpts.forceFreshChat
+            ? [detail, '', repairOpts.brokenExcerpt, '', context.text].join(NL)
+            : [detail, '', repairOpts.brokenExcerpt, '', 'TARGETS: ' + retryTargets.join(', ')].join(NL);
+          fs.writeFileSync(repairAttachment, repairBody, 'utf8');
         } catch (_) {
           repairAttachment = null;
         }
       }
       return await dispatchChunkedEngineTurn(engine, state.scan.projectRoot, corrPrompt, repairAttachment, {
         forceFreshChat: Boolean(repairOpts.forceFreshChat),
-        useProvidedBundle: false,
+        useProvidedBundle: Boolean(repairAttachment),
         disableInternalRetry: engine.startsWith('gemini'),
         reasoningLevel: 'high',
         modelTier: state.activeGeminiModelTier || 'neon'
@@ -2358,6 +2503,147 @@ function createAutopilotEngine(deps) {
         const effectivePrompt = extraCorrectionDirective
           ? (promptBase + NL + NL + extraCorrectionDirective)
           : promptBase;
+        const activePlanner = planningState.activePlannerEngine || (routing && routing.roles && routing.roles.planner) || '';
+        const knownFilePaths = scan.files.map(function(f) { return f.path; });
+
+        if (!extraCorrectionDirective && activePlanner.startsWith('google_search_')) {
+          job.phase = 'PLANNING_ASK_FIRST';
+          const askCtx = buildAskFirstArchitectureContext({
+            projectRoot: cleanRoot,
+            scan: scan,
+            repoMap: repoMap,
+            userRequest: userRequest,
+            embeddedSpecs: embeddedSpecs,
+            maxBytes: 120 * 1024
+          });
+          const archPath = path.join(exchangeDir, 'planning_architecture.txt');
+          writeFileAtomic(archPath, askCtx.text);
+          const askPrompt = defaultBuildSearchAiCleanPrompt('planAskFirst', { userRequest: userRequest });
+          const round1Out = await dispatchPlannerWithFailover(planningState, routing, cleanRoot, askPrompt, archPath, {
+            isPlanner: true,
+            askFirst: true,
+            delegateNeedFilesToCaller: true,
+            useProvidedBundle: true,
+            userRequest: userRequest,
+            knownFiles: knownFilePaths,
+            forceFreshChat: true,
+            requestFingerprint: currentRequestFingerprint
+          });
+
+          const needReq = parseNeedFilesResponse(round1Out);
+          if (!needReq.needsFiles) {
+            return round1Out;
+          }
+
+          const resolvedInfo = resolveRequestedProjectFiles(cleanRoot, needReq.files, { knownFiles: knownFilePaths });
+          if (resolvedInfo.resolved.length === 0) {
+            return await dispatchPlannerWithFailover(
+              planningState,
+              routing,
+              cleanRoot,
+              defaultBuildSearchAiCleanPrompt('planRetry', { missing: ['valid_existing_file_paths'] }) +
+                NL + 'Rruget e kerkuara nuk u gjeten: ' + resolvedInfo.missing.join(', '),
+              archPath,
+              {
+                isPlanner: true,
+                useProvidedBundle: true,
+                userRequest: userRequest,
+                forceFreshChat: true,
+                requestFingerprint: currentRequestFingerprint
+              }
+            );
+          }
+
+          const reqExcerpt = String(userRequest || '').trim().slice(0, 3000);
+          const needChunks = partitionNeedFilesIntoChunks(resolvedInfo.resolved, 160 * 1024).slice(0, 6);
+          if (needChunks.length === 1) {
+            job.phase = 'PLANNING_NEED_FILES';
+            const needPath = path.join(exchangeDir, 'planning_need_files.txt');
+            const needBody = [
+              '=== RAUNDI 2: SKEDARET E KERKUAR ===',
+              reqExcerpt ? ('KËRKESA KRYESORE:' + NL + reqExcerpt) : '',
+              needChunks[0].text
+            ].filter(Boolean).join(NL + NL);
+            writeFileAtomic(needPath, needBody);
+            return await dispatchPlannerWithFailover(
+              planningState,
+              routing,
+              cleanRoot,
+              defaultBuildSearchAiCleanPrompt('planFromNeedFiles', { missing: resolvedInfo.missing }),
+              needPath,
+              {
+                isPlanner: true,
+                useProvidedBundle: true,
+                userRequest: userRequest,
+                forceFreshChat: true,
+                requestFingerprint: currentRequestFingerprint
+              }
+            );
+          }
+
+          const needSummaries = [];
+          job.total = needChunks.length;
+          for (let i = 0; i < needChunks.length; i++) {
+            const chunk = needChunks[i];
+            job.phase = 'PLANNING_NEED_CHUNK ' + chunk.chunkIndex + '/' + needChunks.length;
+            job.completed = i;
+            const chunkPath = path.join(exchangeDir, 'planning_need_chunk_' + chunk.chunkIndex + '.txt');
+            const chunkBody = [
+              '=== RAUNDI 3: NEED_FILES CHUNK ' + chunk.chunkIndex + '/' + needChunks.length + ' ===',
+              reqExcerpt ? ('KËRKESA KRYESORE:' + NL + reqExcerpt) : '',
+              chunk.text
+            ].filter(Boolean).join(NL + NL);
+            writeFileAtomic(chunkPath, chunkBody);
+            const sumText = await dispatchPlannerWithFailover(
+              planningState,
+              routing,
+              cleanRoot,
+              defaultBuildSearchAiCleanPrompt('needChunkSummary', {
+                chunkIndex: chunk.chunkIndex,
+                totalChunks: needChunks.length,
+                files: chunk.files
+              }),
+              chunkPath,
+              {
+                isPlanner: false,
+                useProvidedBundle: true,
+                forceFreshChat: true
+              }
+            );
+            needSummaries.push({
+              chunkId: 'NEED_CHUNK_' + chunk.chunkIndex,
+              text: truncateUtf8(sumText, CHUNK_ENGINE_LIMITS.summaryHard),
+              bytes: Buffer.byteLength(sumText || '')
+            });
+          }
+          job.phase = 'PLANNING_FINAL';
+          const finalNeedCtx = buildFinalPlanningContext({
+            userRequest: userRequest,
+            repoMap: repoMap,
+            summaries: needSummaries,
+            criticalWindows: embeddedSpecs,
+            totalRelevantBytes: resolvedInfo.totalBytes
+          });
+          const planningPath = path.join(exchangeDir, 'planning_context.txt');
+          writeFileAtomic(planningPath, finalNeedCtx.text);
+          return await dispatchPlannerWithFailover(
+            planningState,
+            routing,
+            cleanRoot,
+            defaultBuildSearchAiCleanPrompt('planFromChunkSummaries', {
+              totalChunks: needChunks.length,
+              missing: resolvedInfo.missing
+            }),
+            planningPath,
+            {
+              isPlanner: true,
+              useProvidedBundle: true,
+              userRequest: userRequest,
+              forceFreshChat: true,
+              requestFingerprint: currentRequestFingerprint
+            }
+          );
+        }
 
         if (totalRelevantSourceBytes <= CHUNK_ENGINE_LIMITS.planningSafe) {
           job.phase = 'PLANNING_SINGLE_PASS';
@@ -2995,6 +3281,8 @@ module.exports = {
   prepareNextBatchSession,
   PACK_MODES,
   CHUNK_ENGINE_LIMITS,
+  createWorkspaceFilter,
+  buildAskFirstArchitectureContext,
   scanRepositoryUniversal,
   buildDependencyGraph,
   buildCompactRepoMap,

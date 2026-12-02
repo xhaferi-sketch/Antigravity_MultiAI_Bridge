@@ -153,6 +153,13 @@ test('Truthful Dashboard runtime reports disconnected/unverified instead of fake
   }
 });
 
+test('dashboard.html contains zero hardcoded (4 Neon (High)) labels and formats engine dropdowns dynamically from data.tabs', () => {
+  const html = fs.readFileSync(path.join(__dirname, '..', 'dashboard.html'), 'utf8');
+  assert.doesNotMatch(html, /4 Neon \(High\)/, 'Dashboard HTML must never hardcode (4 Neon (High))');
+  assert.match(html, /formatEngineOptionLabel/, 'Dashboard HTML must format engine dropdown labels dynamically');
+  assert.match(html, /refreshEngineSelectLabels/, 'Dashboard HTML must keep engine dropdown labels synced with live data.tabs');
+});
+
 test('autopilot_engine notifyWhatsApp uses shell:false so multi-word messages reach hermes.exe without Exit Code 2', () => {
   const src = fs.readFileSync(path.join(__dirname, '..', 'pipeline', 'autopilot_engine.js'), 'utf8');
   const fnBlock = src.slice(src.indexOf('function notifyWhatsApp'), src.indexOf('let AdmZip'));

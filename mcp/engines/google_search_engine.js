@@ -13,6 +13,57 @@ function buildSearchAiCleanPrompt(kind, data) {
   data = data || {};
   if (kind === 'handshake') return 'Lexo skedarin e bashkëngjitur plotësisht dhe bëhu gati për hapin pasues. Përgjigju vetëm: OK, e lexova dhe jam gati.';
   if (kind === 'plan') return ['Duke përdorur kontekstin e skedarit të bashkëngjitur, krijo planin teknik në jo më shumë se 85 rreshta.','Përdor seksionet:','1. OBJEKTIVAT DHE NON-GOALS','2. ENTRY POINT DHE ROOT CAUSE','3. ALLOWED_FILES, me një rresht FILE_TARGET: path për çdo skedar','4. SPECIFIKIMI SKEDAR MË SKEDAR','5. HARDENING DHE DEFINITION OF DONE','Mos shto hyrje narrative dhe mos përdor placeholder.'].join(NL);
+  if (kind === 'planAskFirst') {
+    const reqExcerpt = String(data.userRequest || '').trim().slice(0, 4000);
+    return [
+      'RAUNDI 1 (KËRKESA + ARKITEKTURA): Lexo kërkesën dhe arkitekturën në skedarin e bashkëngjitur.',
+      reqExcerpt ? ('KËRKESA KRYESORE:' + NL + reqExcerpt) : '',
+      'Zgjidh NJËRIN nga dy veprimet:',
+      'A) Nëse të duhet të lexosh kodin e plotë të disa skedarëve para se të japësh urdhrin e punës, kthe VETËM listën e rrugëve relative:',
+      'NEED_FILES: rruga/skedari1.ext, rruga/skedari2.ext',
+      '(maksimumi 12 skedarë nga pema e arkitekturës, zero shpjegime shtesë).',
+      'B) Vetëm nëse arkitektura mjafton plotësisht, kthe direkt planin teknik (<85 rreshta) me 5 seksionet: 1. OBJEKTIVAT DHE NON-GOALS, 2. ENTRY POINT DHE ROOT CAUSE, 3. ALLOWED_FILES (me FILE_TARGET: path), 4. SPECIFIKIMI SKEDAR MË SKEDAR, 5. HARDENING DHE DEFINITION OF DONE.'
+    ].filter(Boolean).join(NL);
+  }
+  if (kind === 'planFromNeedFiles') {
+    const missingNote = Array.isArray(data.missing) && data.missing.length > 0
+      ? ('Shënim: Këto rrugë nuk u gjetën në disk: ' + data.missing.join(', ') + '. Përdor vetëm rrugët reale të arkitekturës.' + NL)
+      : '';
+    return [
+      'RAUNDI 2 (SKEDARËT E KËRKUAR): Bashkëngjitur ke përmbajtjen reale të skedarëve që kërkove.',
+      missingNote + 'Bazuar te kërkesa fillestare dhe këta skedarë realë, shkruaj planin teknik përfundimtar në jo më shumë se 85 rreshta.',
+      'Përdor seksionet:',
+      '1. OBJEKTIVAT DHE NON-GOALS',
+      '2. ENTRY POINT DHE ROOT CAUSE',
+      '3. ALLOWED_FILES, me një rresht FILE_TARGET: path për çdo skedar',
+      '4. SPECIFIKIMI SKEDAR MË SKEDAR',
+      '5. HARDENING DHE DEFINITION OF DONE',
+      'Mos shto hyrje narrative dhe mos përdor placeholder.'
+    ].join(NL);
+  }
+  if (kind === 'needChunkSummary') {
+    return [
+      'RAUNDI 3 (NEED_CHUNK ' + (data.chunkIndex || 1) + '/' + (data.totalChunks || 1) + '):',
+      'Lexo skedarin e bashkëngjitur (' + ((data.files || []).join(', ')) + ').',
+      'Nxirr VETËM një përmbledhje teknike kompakte (maksimumi 35 rreshta): simbolet/funksionet kyçe, shkaku i gabimit, kontratat dhe rreziqet për këta skedarë.',
+      'Mos shkruaj ende planin përfundimtar.'
+    ].join(NL);
+  }
+  if (kind === 'planFromChunkSummaries') {
+    const missingNote = Array.isArray(data.missing) && data.missing.length > 0
+      ? ('Shënim: Nuk u gjetën në disk: ' + data.missing.join(', ') + '.' + NL)
+      : '';
+    return [
+      'Tani ke lexuar të gjitha pjesët (1..' + (data.totalChunks || 1) + ') e skedarëve që kërkove.',
+      missingNote + 'Krijo planin teknik përfundimtar në jo më shumë se 85 rreshta me 5 seksionet standarde:',
+      '1. OBJEKTIVAT DHE NON-GOALS',
+      '2. ENTRY POINT DHE ROOT CAUSE',
+      '3. ALLOWED_FILES, me një rresht FILE_TARGET: path për çdo skedar',
+      '4. SPECIFIKIMI SKEDAR MË SKEDAR',
+      '5. HARDENING DHE DEFINITION OF DONE',
+      'Mos shto hyrje narrative dhe mos përdor placeholder.'
+    ].join(NL);
+  }
   if (kind === 'planRetry') return 'Rishkruaj vetëm planin teknik dhe plotëso seksionet që mungojnë: ' + (data.missing || []).join(', ') + '. Përfshi FILE_TARGET relative dhe specifikim skedar më skedar. Mos shto hyrje narrative.';
   if (kind === 'review') return 'Audito kodin e bashkëngjitur kundrejt planit dhe log-ut të testeve. Kthe auditimin kompakt dhe përfundo me një rresht të vetëm: STATUS: APPROVED ose STATUS: CHANGES_REQUIRED.\n\n' + (data.context || '');
   if (kind === 'code') return ['Zbato planin për projektin. Kthe kod të plotë, pa placeholder.','Për çdo skedar përdor formatin:','### FILE: path/relative.ext',FENCE3+'language','përmbajtja e plotë',FENCE3,'Nëse përgjigjja duhet ndarë, përdor vetëm CONTINUE ose COMPLETE si status të thjeshtë.'].join(NL) + '\n\n' + (data.context || '');
@@ -90,13 +141,274 @@ function validatePlanOutput(text, opts) {
   return { ok: ok, reason: ok ? '' : 'INVALID_PLAN_STRUCTURE', missing: Array.from(new Set(missing)), text: clean, gates: gates, targets: targets };
 }
 
+const NEED_FILES_DENIED_EXTS = new Set([
+  '.pyc', '.pyo', '.pyd', '.dll', '.exe', '.com', '.msi', '.so', '.dylib', '.a',
+  '.lib', '.o', '.obj', '.db', '.sqlite', '.sqlite3', '.mdb', '.zip', '.7z',
+  '.rar', '.tar', '.gz', '.bz2', '.xz', '.png', '.jpg', '.jpeg', '.gif', '.bmp',
+  '.webp', '.ico', '.tif', '.tiff', '.mp3', '.wav', '.mp4', '.pdf', '.woff', '.woff2', '.ttf'
+]);
+
+function normalizeRequestedRelativePath(raw) {
+  let clean = String(raw || '').trim();
+  clean = clean.replace(/^[-*+\u2022]\s+/, '');
+  clean = clean.replace(/[\x60\x22\x27*]/g, '').trim();
+  clean = clean.replace(/^FILE_TARGET:\s*/i, '').trim();
+  clean = clean.replace(/\\/g, '/').replace(/^\.\//, '');
+  clean = clean.replace(/\s+\([^)]*\)\s*$/, '').trim();
+  if (!clean || clean.length > 260) return null;
+  if (/^(?:[a-z]:[\\/]|\\\\|\/)/i.test(clean)) return null;
+  const parts = clean.split('/');
+  if (parts.some(function(p) { return p === '..' || p === '' && parts.length === 1; })) return null;
+  if (parts.includes('..') || /[<>:"|?*\x00-\x1f]/.test(clean)) return null;
+  return parts.filter(Boolean).join('/');
+}
+
+function parseNeedFilesResponse(text, opts) {
+  opts = opts || {};
+  const maxFiles = Math.max(1, Number(opts.maxFiles || 12));
+  const raw = String(text || '').trim();
+  if (!raw) return { needsFiles: false, files: [] };
+  if (validatePlanOutput(raw, { requiresFiles: true }).ok) {
+    return { needsFiles: false, files: [] };
+  }
+  const idx = raw.search(/\bNEED_FILES\s*:/i);
+  if (idx === -1) return { needsFiles: false, files: [] };
+
+  const after = raw.slice(idx).replace(/^[^\n:]*:\s*/i, '');
+  const lines = after.split(/\r?\n/);
+  const collected = [];
+  const seen = new Set();
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line) {
+      if (collected.length > 0) break;
+      continue;
+    }
+    if (/^(?:#{1,6}\s|\d+\.\s+[A-ZÇË]|OBJEKTIV|ALLOWED_FILES|SPECIFIKIM)/i.test(line)) break;
+    const tokens = line.split(/[,;]+/);
+    for (const tok of tokens) {
+      const norm = normalizeRequestedRelativePath(tok);
+      if (!norm) continue;
+      if (!/\.[a-z0-9]{1,10}$/i.test(norm) && !norm.includes('/')) continue;
+      const key = norm.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        collected.push(norm);
+        if (collected.length >= maxFiles) {
+          return { needsFiles: true, files: collected };
+        }
+      }
+    }
+  }
+  return { needsFiles: collected.length > 0, files: collected };
+}
+
+function resolveRequestedProjectFiles(projectRoot, requestedPaths, opts) {
+  opts = opts || {};
+  const realRoot = fs.realpathSync(path.resolve(projectRoot));
+  const knownFiles = Array.isArray(opts.knownFiles) ? opts.knownFiles.map(function(p) { return String(p).replace(/\\/g, '/'); }) : [];
+  const resolved = [];
+  const missing = [];
+  const seenResolved = new Set();
+  let totalBytes = 0;
+
+  for (const rawReq of (requestedPaths || [])) {
+    let candidate = normalizeRequestedRelativePath(rawReq);
+    if (!candidate) {
+      missing.push(String(rawReq || ''));
+      continue;
+    }
+    let abs = path.resolve(realRoot, candidate);
+    if (!fs.existsSync(abs) && knownFiles.length > 0) {
+      const reqLow = candidate.toLowerCase();
+      const baseLow = path.posix.basename(reqLow);
+      const exactKnown = knownFiles.find(function(k) { return k.toLowerCase() === reqLow; });
+      if (exactKnown) {
+        candidate = exactKnown;
+        abs = path.resolve(realRoot, candidate);
+      } else {
+        const suffixMatches = knownFiles.filter(function(k) {
+          const kl = k.toLowerCase();
+          return kl.endsWith('/' + reqLow) || path.posix.basename(kl) === baseLow;
+        });
+        if (suffixMatches.length === 1) {
+          candidate = suffixMatches[0];
+          abs = path.resolve(realRoot, candidate);
+        }
+      }
+    }
+    if (!fs.existsSync(abs)) {
+      missing.push(candidate);
+      continue;
+    }
+    let real;
+    try {
+      real = fs.realpathSync(abs);
+    } catch (_) {
+      missing.push(candidate);
+      continue;
+    }
+    if (real !== realRoot && !real.startsWith(realRoot + path.sep)) {
+      missing.push(candidate);
+      continue;
+    }
+    let st;
+    try { st = fs.statSync(real); } catch (_) { missing.push(candidate); continue; }
+    if (!st.isFile()) {
+      missing.push(candidate);
+      continue;
+    }
+    const ext = path.extname(real).toLowerCase();
+    if (NEED_FILES_DENIED_EXTS.has(ext)) {
+      missing.push(candidate);
+      continue;
+    }
+    let rawBuf;
+    try { rawBuf = fs.readFileSync(real); } catch (_) { missing.push(candidate); continue; }
+    if (rawBuf.includes(0)) {
+      missing.push(candidate);
+      continue;
+    }
+    let text;
+    try {
+      text = new TextDecoder('utf-8', { fatal: true }).decode(rawBuf);
+    } catch (_) {
+      missing.push(candidate);
+      continue;
+    }
+    const rel = path.relative(realRoot, real).replace(/\\/g, '/');
+    const relKey = rel.toLowerCase();
+    if (seenResolved.has(relKey)) continue;
+    seenResolved.add(relKey);
+    const bytes = Buffer.byteLength(text, 'utf8');
+    resolved.push({ path: rel, text: text, bytes: bytes });
+    totalBytes += bytes;
+  }
+
+  return { resolved: resolved, missing: missing, totalBytes: totalBytes };
+}
+
+function partitionNeedFilesIntoChunks(resolvedFiles, maxChunkBytes) {
+  const limit = Math.max(16 * 1024, Number(maxChunkBytes || 160 * 1024));
+  const items = Array.isArray(resolvedFiles) ? resolvedFiles : [];
+  if (items.length === 0) return [];
+
+  const blocks = [];
+  for (const item of items) {
+    const header = '--- FILE: ' + item.path + ' ---' + NL;
+    const fullBlock = header + item.text + NL;
+    if (Buffer.byteLength(fullBlock, 'utf8') <= limit - 1024) {
+      blocks.push({ path: item.path, text: fullBlock, bytes: Buffer.byteLength(fullBlock, 'utf8') });
+    } else {
+      const lines = item.text.split(/\r?\n/);
+      let partIdx = 1;
+      let buf = [];
+      let curBytes = 0;
+      const sliceLimit = limit - 2048;
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        const lineBytes = Buffer.byteLength(line + NL, 'utf8');
+        if (curBytes + lineBytes > sliceLimit && buf.length > 0) {
+          const partHeader = '--- FILE: ' + item.path + ' [PART ' + partIdx + '] ---' + NL;
+          const partText = partHeader + buf.join(NL) + NL;
+          blocks.push({ path: item.path + '#part' + partIdx, text: partText, bytes: Buffer.byteLength(partText, 'utf8') });
+          partIdx++;
+          buf = [];
+          curBytes = 0;
+        }
+        buf.push(line);
+        curBytes += lineBytes;
+      }
+      if (buf.length > 0) {
+        const partHeader = '--- FILE: ' + item.path + ' [PART ' + partIdx + '] ---' + NL;
+        const partText = partHeader + buf.join(NL) + NL;
+        blocks.push({ path: item.path + '#part' + partIdx, text: partText, bytes: Buffer.byteLength(partText, 'utf8') });
+      }
+    }
+  }
+
+  const rawChunks = [];
+  let curFiles = [];
+  let curText = '';
+  for (const blk of blocks) {
+    if (curFiles.length > 0 && Buffer.byteLength(curText + NL + blk.text, 'utf8') > limit) {
+      rawChunks.push({ files: curFiles, text: curText });
+      curFiles = [];
+      curText = '';
+    }
+    curFiles.push(blk.path);
+    curText = curText ? (curText + NL + blk.text) : blk.text;
+  }
+  if (curFiles.length > 0) rawChunks.push({ files: curFiles, text: curText });
+
+  const total = rawChunks.length;
+  return rawChunks.map(function(c, idx) {
+    const wrapped = '=== NEED_FILES CHUNK ' + (idx + 1) + '/' + total + ' ===' + NL + c.text;
+    return {
+      chunkIndex: idx + 1,
+      totalChunks: total,
+      files: c.files,
+      text: wrapped,
+      bytes: Buffer.byteLength(wrapped, 'utf8')
+    };
+  });
+}
+
+function countSearchAiTextLines(text) {
+  const clean = String(text || '').trim();
+  return clean ? clean.split(/\r?\n/).length : 0;
+}
+
+function isSearchAiActivelyGenerating(signal) {
+  signal = signal || {};
+  if (signal.textGrew || signal.linesGrew || signal.generating) return true;
+  const now = Number.isFinite(signal.now) ? signal.now : Date.now();
+  const lastProgressAt = Number(signal.lastProgressAt || 0);
+  const graceMs = Number.isFinite(signal.graceMs) ? signal.graceMs : 10000;
+  return Boolean(lastProgressAt > 0 && (now - lastProgressAt) < graceMs);
+}
+
 async function classifySearchAiNoResponse(page, opts) {
   const state = await page.evaluate(function() {
-    const t = (document.body.innerText || '').toLowerCase();
+    const fullText = (document.body && document.body.innerText ? document.body.innerText : '').toLowerCase();
+    const scopeRoot = document.querySelector('main') || document.body;
+    const excludedSelector = 'script,style,noscript,template,svg,[hidden],[aria-hidden="true"],nav,aside,header,footer,[role="navigation"],[aria-label*="Search history" i],pre,code,user-query,[data-message-author-role="user"],[data-query],form,textarea,input,[contenteditable="true"],[class*="user-query" i],[class*="user-message" i],[class*="query-bubble" i]';
+    const isRenderedTextElement = function(el) {
+      if (!el || !el.isConnected) return false;
+      if (typeof el.closest === 'function' && el.closest(excludedSelector)) return false;
+      const st = getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') <= 0.05) return false;
+      const rects = typeof el.getClientRects === 'function' ? el.getClientRects() : null;
+      if (rects && rects.length === 0) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 || r.height > 0;
+    };
+    let t = '';
+    if (scopeRoot && typeof document.createTreeWalker === 'function') {
+      const chunks = [];
+      const walker = document.createTreeWalker(scopeRoot, NodeFilter.SHOW_TEXT, null);
+      let node;
+      while ((node = walker.nextNode())) {
+        const val = String(node.nodeValue || '').trim();
+        if (!val) continue;
+        if (isRenderedTextElement(node.parentElement)) {
+          chunks.push(val);
+        }
+      }
+      t = chunks.join(' ').toLowerCase();
+    } else if (scopeRoot) {
+      t = String(scopeRoot.innerText || fullText || '').toLowerCase();
+    }
+    const visible = function(el) {
+      if (!el || !el.isConnected) return false;
+      const st = getComputedStyle(el), r = el.getBoundingClientRect();
+      return st.display !== 'none' && st.visibility !== 'hidden' && parseFloat(st.opacity || '1') > 0.05 && r.width > 4 && r.height > 4;
+    };
     const retry = Array.from(document.querySelectorAll('button')).some(function(b) {
-      return /retry|try again|provo përsëri/i.test((b.getAttribute('aria-label') || '') + ' ' + (b.innerText || ''));
+      return visible(b) && /retry|try again|provo përsëri/i.test((b.getAttribute('aria-label') || '') + ' ' + (b.innerText || ''));
     });
-    const captcha = Boolean(document.querySelector('iframe[src*="recaptcha" i],iframe[title*="recaptcha" i],#recaptcha,form[action*="sorry"]')) || /unusual traffic from your computer network|i.m not a robot/.test(t);
+    const captcha = Boolean(document.querySelector('iframe[src*="recaptcha" i],iframe[title*="recaptcha" i],#recaptcha,form[action*="sorry"]')) || /unusual traffic from your computer network|i.m not a robot/.test(fullText);
     return {
       captcha: captcha,
       noResponse: /no response available|try asking something else/.test(t),
@@ -241,7 +553,15 @@ function createGoogleSearchEngine(runtimeContext) {
         let option = getTarget();
         if (!option) { close(); return { ok: false, code: 'MODEL_OPTION_NOT_FOUND', phase: 'DISCOVER_VISIBLE_OPTIONS', observation: roots.map(function(r) { return normalize(r.innerText).slice(0, 200); }).join(' | ') }; }
         const alreadyActive = selected(option);
-        if (!alreadyActive) { click(option); await sleep(350); }
+        if (alreadyActive) {
+          const menuText = roots.map(function(r) { return normalize(r.innerText); }).join(' | ').slice(0, 400);
+          close(); await sleep(150);
+          trigger = await wait(findTrigger, 5000);
+          if (!trigger) { close(); return { ok: false, code: 'SEARCH_AI_TARGET_UNVERIFIED', phase: 'VERIFY', observation: 'trigger_missing_when_already_active' }; }
+          const triggerAfter = normalize((trigger.innerText || '') + ' ' + (trigger.getAttribute('aria-label') || ''));
+          return { ok: true, status: 'SEARCH_MODEL_VERIFIED', alreadyActive: true, evidence: { selectedSignal: true, triggerText: triggerAfter, menuText: menuText } };
+        }
+        click(option); await sleep(350);
         close(); await sleep(150);
         trigger = await wait(findTrigger, 5000);
         if (!trigger) { close(); return { ok: false, code: 'SEARCH_AI_TARGET_UNVERIFIED', phase: 'VERIFY', observation: 'trigger_missing_after_click' }; }
@@ -255,7 +575,7 @@ function createGoogleSearchEngine(runtimeContext) {
         const menuText = roots.map(function(r) { return normalize(r.innerText); }).join(' | ').slice(0, 400);
         close();
         if (!primarySelected) return { ok: false, code: 'SEARCH_AI_TARGET_UNVERIFIED', phase: 'VERIFY', observation: 'selected=false,triggerSignal=' + triggerSignal + ',menu=' + menuText };
-        return { ok: true, status: 'SEARCH_MODEL_VERIFIED', alreadyActive: alreadyActive, evidence: { selectedSignal: true, triggerText: triggerAfter, menuText: menuText } };
+        return { ok: true, status: 'SEARCH_MODEL_VERIFIED', alreadyActive: false, evidence: { selectedSignal: true, triggerText: triggerAfter, menuText: menuText } };
       }, { wantCarbon: isCarbon }).catch(function(err) { return { ok: false, code: 'SEARCH_AI_TARGET_UNVERIFIED', phase: 'EVALUATE', observation: err.message }; });
       if (result.ok) {
         await ensureSearchAiMenusClosed(page);
@@ -343,19 +663,49 @@ function createGoogleSearchEngine(runtimeContext) {
     return { status: 'RESPONSE_EXTRACTED', text: result, turnIndex: opts.turnIndex, containerFingerprint: searchAiTextFingerprint(result), evidence: { newAssistantTurn: true, userBubbleExcluded: true, uiChromeRemoved: true } };
   }
 
+  async function ensureSearchAiMenusClosed(page) {
+    if (!page || !page.keyboard) return;
+    await page.keyboard.press('Escape').catch(function() {});
+    await page.waitForTimeout(150);
+  }
+
   async function attachFilesToSearchAiClean(page, filesList) {
     if (!filesList || !filesList.length) return;
-    const plus = page.locator('button[aria-label*="Add files" i],button[aria-label*="Shto skedar" i],button[aria-label*="select a model" i]').filter({ visible: true }).first();
+    await ensureSearchAiMenusClosed(page);
+    const plus = page.locator('button[aria-label*="Add files" i],button[aria-label*="Shto skedar" i],button[aria-label*="Ngarko" i],button[aria-label*="Bashkëngjit" i],button[aria-label*="select a model" i]').filter({ visible: true }).first();
     await plus.waitFor({ state: 'visible', timeout: 15000 });
-    const direct = page.locator('button[aria-label*="Add files" i]:not([aria-label*="select a model" i]) input[type="file"],input[type="file"]:not([accept*="image/"])').last();
+    const direct = page.locator('button[aria-label*="Add files" i]:not([aria-label*="select a model" i]) input[type="file"],button[aria-label*="Shto skedar" i] input[type="file"],input[type="file"]:not([accept*="image/"])').last();
     if (await direct.count()) {
       await direct.setInputFiles(filesList);
     } else {
-      await plus.click();
-      const item = page.locator('[role="menuitem"][aria-label*="Add files" i],[role="menuitem"]:has-text("Add files")').filter({ visible: true }).first();
-      const chooser = page.waitForEvent('filechooser', { timeout: 10000 });
-      await item.click();
-      (await chooser).setFiles(filesList);
+      let chooserEvent = null;
+      const onChooser = function(fc) { chooserEvent = fc; };
+      if (typeof page.once === 'function') page.once('filechooser', onChooser);
+      try {
+        await plus.click();
+        await page.waitForTimeout(350);
+        if (chooserEvent) {
+          await chooserEvent.setFiles(filesList);
+        } else {
+          const item = page.locator('[role="menuitem"][aria-label*="Add files" i],[role="menuitem"][aria-label*="Shto skedar" i],[role="menuitem"][aria-label*="Ngarko" i],[role="menuitem"]:has-text("Add files"),[role="menuitem"]:has-text("Upload"),[role="menuitem"]:has-text("Shto skedar"),[role="menuitem"]:has-text("Ngarko"),[role="menuitem"]:has-text("Bashkëngjit")').filter({ visible: true }).first();
+          if (await item.count()) {
+            const chooser = page.waitForEvent('filechooser', { timeout: 10000 });
+            await item.click();
+            await (await chooser).setFiles(filesList);
+          } else {
+            const revealed = page.locator('input[type="file"]').last();
+            if (await revealed.count()) {
+              await revealed.setInputFiles(filesList);
+            } else {
+              throw new Error('SEARCH_AI_UPLOAD_MENU_ITEM_NOT_FOUND');
+            }
+          }
+        }
+      } finally {
+        if (typeof page.off === 'function') page.off('filechooser', onChooser);
+        else if (typeof page.removeListener === 'function') page.removeListener('filechooser', onChooser);
+      }
+      await ensureSearchAiMenusClosed(page);
     }
     const names = filesList.map(function(f) { return path.basename(f); });
     const deadline = Date.now() + 25000;
@@ -364,12 +714,12 @@ function createGoogleSearchEngine(runtimeContext) {
       const state = await page.evaluate(function(ns) {
         const c = function(v) { return String(v || '').replace(/\s+/g, '').toLowerCase(); };
         const body = c(document.body.innerText || '');
-        const els = Array.from(document.querySelectorAll('[aria-label],[title],[class*="chip" i],[class*="attach" i]'));
+        const els = Array.from(document.querySelectorAll('[aria-label],[title],[data-file-name],[class*="chip" i],[class*="attach" i],[aria-label*="Remove" i],[aria-label*="Hiq" i],[aria-label*="Fshi" i]'));
         const found = ns.every(function(n) {
-          const full = c(n), stem = full.replace(/\.[^.]+$/, '');
-          return body.includes(full) || body.includes(stem) || els.some(function(e) {
-            const t = c((e.getAttribute('aria-label') || '') + ' ' + (e.getAttribute('title') || '') + ' ' + (e.innerText || ''));
-            return t.includes(full) || t.includes(stem);
+          const full = c(n), stem = full.replace(/\.[^.]+$/, ''), pref = stem.slice(0, Math.min(10, stem.length));
+          return body.includes(full) || body.includes(stem) || (pref.length >= 4 && body.includes(pref)) || els.some(function(e) {
+            const t = c((e.getAttribute('aria-label') || '') + ' ' + (e.getAttribute('title') || '') + ' ' + (e.getAttribute('data-file-name') || '') + ' ' + (e.innerText || ''));
+            return t.includes(full) || t.includes(stem) || (pref.length >= 4 && t.includes(pref));
           });
         });
         const busy = Array.from(document.querySelectorAll('[aria-busy="true"],[role="progressbar"],.spinner,.uploading')).some(function(e) {
@@ -396,34 +746,29 @@ function createGoogleSearchEngine(runtimeContext) {
     return withTabLock(tabKey, async function() {
       activeProjectPerTab[tabKey] = cleanRoot;
       let page = await getOrCreateTab(tabKey);
-      if (opts.forceFreshChat === true) await resetChatVerified({ page: page, targetFrame: page, tabKey: tabKey, projectRoot: cleanRoot, forceReload: true, reason: 'FORCE_FRESH_DISPATCH' });
-      await page.goto(GOOGLE_SEARCH_AI_URL, { waitUntil: 'domcontentloaded', timeout: 45000 });
-      await page.waitForTimeout(3000);
-      await selectGoogleSearchAiModel(page, 'hydrogen', tabKey);
-      if (await checkAuthExpired(page, tabKey)) await captureSupportEvidence(page, cleanRoot, tabKey, 'AUTH_EXPIRED', 'Google Search AI requires login.');
 
       const exchangeDir = path.join(cleanRoot, '.antigravity', 'bridge', 'exchange');
       if (!fs.existsSync(exchangeDir)) fs.mkdirSync(exchangeDir, { recursive: true });
       const txtBundle = path.join(exchangeDir, 'project_bundle.txt');
-      if (!fs.existsSync(txtBundle)) packWorkspace(cleanRoot, 'FULL');
-      const master = path.join(exchangeDir, 'project_context_bundle.txt');
+      if (!fs.existsSync(txtBundle) && opts.useProvidedBundle !== true && opts.askFirst !== true) packWorkspace(cleanRoot, 'FULL');
+      const master = path.join(exchangeDir, opts.askFirst === true ? 'planning_architecture.txt' : 'project_context_bundle.txt');
 
       if (isPlannerTask && opts.useProvidedBundle !== true) {
         const activeMode = opts.packMode || PACK_MODES.PLANNING_FULL;
         const arch = generateSmartArchitectureMap(cleanRoot);
         const spec = resolveAndEmbedExternalFiles((opts.userRequest || opts.promptText || '').trim());
-        const code = fs.existsSync(txtBundle) ? fs.readFileSync(txtBundle, 'utf8') : '';
+        const code = opts.askFirst === true ? '' : (fs.existsSync(txtBundle) ? fs.readFileSync(txtBundle, 'utf8') : '');
         const assembled = assembleFinalContextArtifact({
-          header: 'PROJECT CONTEXT BUNDLE',
+          header: opts.askFirst === true ? 'ASK-FIRST ARCHITECTURE & REQUEST BUNDLE' : 'PROJECT CONTEXT BUNDLE',
           taskMetadata: opts.userRequest || 'Analizo projektin.',
           architectureMap: 'PJESA A: HARTA ARKITEKTURORE' + NL + arch,
           externalSpecs: 'PJESA B: SPECIFIKIMET' + NL + (spec || opts.userRequest || 'Analizo projektin.'),
-          workspace: 'PJESA C: KODI BURIMOR' + NL + code,
-          manifest: 'mode=' + activeMode
+          workspace: code ? ('PJESA C: KODI BURIMOR' + NL + code) : '',
+          manifest: 'mode=' + (opts.askFirst === true ? 'ASK_FIRST_ARCHITECTURE' : activeMode)
         }, activeMode);
         validateFinalTextArtifact(assembled.text, activeMode);
         fs.writeFileSync(master, assembled.text, 'utf8');
-        console.error('[FINAL_CONTEXT_VALIDATED] mode=' + activeMode + ' bytes=' + assembled.receipt.finalContextBytes + ' sha256=' + assembled.receipt.finalSha256);
+        console.error('[FINAL_CONTEXT_VALIDATED] mode=' + (opts.askFirst === true ? 'ASK_FIRST_ARCHITECTURE' : activeMode) + ' bytes=' + assembled.receipt.finalContextBytes + ' sha256=' + assembled.receipt.finalSha256);
       }
 
       const files = [];
@@ -445,7 +790,6 @@ function createGoogleSearchEngine(runtimeContext) {
         if (!files.includes(promptFile)) files.push(promptFile);
         promptOffloadedToFile = true;
       }
-      await attachFilesToSearchAiClean(page, files);
 
       async function sendTurnAndExtract(text, meta) {
         meta = meta || {};
@@ -474,12 +818,54 @@ function createGoogleSearchEngine(runtimeContext) {
         if (await send.count()) await send.click({ timeout: 5000 });
         else await box.press('Enter');
 
-        const deadline = Date.now() + (meta.timeoutMs || 150000);
+        const turnStartAt = Date.now();
+        const deadline = turnStartAt + (meta.timeoutMs || 150000);
         const minNeeded = meta.expectedKind === 'handshake' ? 5 : (meta.minNeeded || 20);
-        let observed = null, receipt = null, lastText = '', stable = 0;
+        let observed = null, receipt = null, lastText = '', lastObservedChars = 0, lastLineCount = 0, stable = 0, lastProgressAt = 0, errorIdleTicks = 0, lastIgnoredErrLogAt = 0;
 
         while (Date.now() < deadline) {
           await page.waitForTimeout(1750);
+          const turns = await discoverSearchAiAssistantTurns(page, { minChars: minNeeded, userPromptText: text });
+          const newTurns = turns.filter(function(t) { return !snapshot.assistantNodeIds.includes(t.id); });
+          const current = newTurns.length ? newTurns[newTurns.length - 1] : (turns.length > snapshot.assistantCount ? turns[turns.length - 1] : null);
+          const pollUi = await page.evaluate(function() {
+            const visible = function(el) {
+              if (!el || !el.isConnected) return false;
+              const st = getComputedStyle(el), r = el.getBoundingClientRect();
+              return st.display !== 'none' && st.visibility !== 'hidden' && parseFloat(st.opacity || '1') > 0.05 && r.width > 4 && r.height > 4;
+            };
+            const generating = Array.from(document.querySelectorAll('button[aria-label*="Stop" i],button[title*="Stop" i],button[aria-label*="Ndalo" i],[data-testid*="stop" i],[aria-busy="true"],[role="progressbar"]')).some(function(el) {
+              return visible(el) && !el.disabled;
+            });
+            const hasRetryButton = Array.from(document.querySelectorAll('button')).some(function(b) {
+              return visible(b) && /retry|try again|provo përsëri/i.test((b.getAttribute('aria-label') || '') + ' ' + (b.innerText || ''));
+            });
+            return { generating: generating, hasRetryButton: hasRetryButton };
+          }).catch(function() { return { generating: false, hasRetryButton: false }; });
+          const pageGenerating = Boolean(pollUi && pollUi.generating);
+
+          let textGrewThisTick = false, linesGrewThisTick = false;
+          if (current) {
+            observed = current;
+            const curText = String(current.text || '');
+            const curLines = countSearchAiTextLines(curText);
+            textGrewThisTick = curText.length > lastObservedChars || (curText.length > 0 && curText !== lastText);
+            linesGrewThisTick = curLines > lastLineCount;
+            if (textGrewThisTick || linesGrewThisTick) {
+              lastProgressAt = Date.now();
+              lastObservedChars = Math.max(lastObservedChars, curText.length);
+              lastLineCount = Math.max(lastLineCount, curLines);
+            }
+          }
+
+          const activelyGenerating = isSearchAiActivelyGenerating({
+            textGrew: textGrewThisTick,
+            linesGrew: linesGrewThisTick,
+            generating: pageGenerating,
+            lastProgressAt: lastProgressAt,
+            graceMs: 10000
+          });
+
           const pollClass = await classifySearchAiNoResponse(page, {});
           if (pollClass === 'SEARCH_AI_CAPTCHA_REQUIRED') {
             console.error('[CAPTCHA_SIGNAL_DETECTED] engine=' + tabKey);
@@ -487,25 +873,33 @@ function createGoogleSearchEngine(runtimeContext) {
             throw new Error('WEB_CAPTCHA_OR_BLOCK_CHALLENGE');
           }
           if (pollClass === 'SEARCH_AI_NO_RESPONSE_AVAILABLE' || pollClass === 'SEARCH_AI_SERVICE_ERROR') {
-            throw new Error(pollClass);
-          }
-          const turns = await discoverSearchAiAssistantTurns(page, { minChars: minNeeded, userPromptText: text });
-          const newTurns = turns.filter(function(t) { return !snapshot.assistantNodeIds.includes(t.id); });
-          const current = newTurns.length ? newTurns[newTurns.length - 1] : (turns.length > snapshot.assistantCount ? turns[turns.length - 1] : null);
-
-          if (current) {
-            observed = current;
-            if (current.text && current.text.length >= minNeeded) {
-              if (current.text === lastText) {
-                stable++;
-                if (stable >= 2) {
-                  receipt = await extractSearchAiTurnContent(page, { id: current.id, turnIndex: current.index });
-                  break;
-                }
-              } else {
-                stable = 0;
-                lastText = current.text;
+            const serviceStillSettling = pollClass === 'SEARCH_AI_SERVICE_ERROR' && !(pollUi && pollUi.hasRetryButton) && (Date.now() - turnStartAt < 25000);
+            if (activelyGenerating || (observed && String(observed.text || '').length >= minNeeded) || serviceStillSettling) {
+              errorIdleTicks = 0;
+              if (Date.now() - lastIgnoredErrLogAt >= 5000) {
+                lastIgnoredErrLogAt = Date.now();
+                console.error('[SEARCH_AI_ERROR_IGNORED_WHILE_GENERATING] engine=' + tabKey + ' code=' + pollClass + ' chars=' + lastObservedChars + ' lines=' + lastLineCount + ' pageGenerating=' + pageGenerating + ' settling=' + serviceStillSettling);
               }
+            } else {
+              errorIdleTicks++;
+              if (errorIdleTicks >= 2) {
+                throw new Error(pollClass);
+              }
+            }
+          } else {
+            errorIdleTicks = 0;
+          }
+
+          if (current && current.text && current.text.length >= minNeeded) {
+            if (current.text === lastText && !pageGenerating) {
+              stable++;
+              if (stable >= 2) {
+                receipt = await extractSearchAiTurnContent(page, { id: current.id, turnIndex: current.index });
+                break;
+              }
+            } else {
+              stable = 0;
+              lastText = current.text;
             }
           }
         }
@@ -526,33 +920,193 @@ function createGoogleSearchEngine(runtimeContext) {
         return receipt.text;
       }
 
-      if (files.length) {
-        let handshakeText = await sendTurnAndExtract(buildSearchAiCleanPrompt(isPlannerTask ? 'handshake' : 'handshakeReview'), { expectedKind: 'handshake', timeoutMs: 60000 });
-        console.error('[SEARCH_AI_HANDSHAKE_LOG] text=' + JSON.stringify(handshakeText));
-        let handshake = classifyAttachmentHandshake(handshakeText, { attachmentVerified: true, alerts: [] }, classifyFailure);
-        if (handshake.class !== 'HANDSHAKE_ACCEPTED') {
-          if (handshake.code !== 'WEB_PAYLOAD_REJECTED_OR_OVERSIZED') throw Object.assign(new Error(handshake.code), { classification: handshake });
-          await collectGeminiTerminalDiagnostics({ page: page, targetFrame: page, tabKey: tabKey, projectRoot: cleanRoot, dispatchId: 'search-handshake-' + Date.now(), errorCode: handshake.code, state: {}, elapsedMs: 0, progressAgeMs: 0 }).catch(function() {});
-          const reset = await resetChatVerified({ page: page, targetFrame: page, tabKey: tabKey, projectRoot: cleanRoot, reason: handshake.code });
-          if (!reset || reset.status !== 'CHAT_RESET_VERIFIED') throw new Error('CHAT_RESET_VERIFICATION_FAILED');
-          const compactInfo = packWorkspace(cleanRoot, PACK_MODES.RETRY_COMPACT);
-          const compactSource = fs.readFileSync(path.join(exchangeDir, 'project_bundle.txt'), 'utf8');
-          const compact = assembleFinalContextArtifact({ header: 'PROJECT CONTEXT BUNDLE RETRY', taskMetadata: opts.userRequest || '', workspace: compactSource, manifest: 'mode=RETRY_COMPACT' }, PACK_MODES.RETRY_COMPACT);
-          validateFinalTextArtifact(compact.text, PACK_MODES.RETRY_COMPACT);
-          fs.writeFileSync(master, compact.text, 'utf8');
-          files.length = 0;
-          files.push(master);
-          await attachFilesToSearchAiClean(page, files);
-          handshakeText = await sendTurnAndExtract(buildSearchAiCleanPrompt(isPlannerTask ? 'handshake' : 'handshakeReview'), { expectedKind: 'handshake', timeoutMs: 60000 });
-          handshake = classifyAttachmentHandshake(handshakeText, { attachmentVerified: true, alerts: [] }, classifyFailure);
-          if (handshake.class !== 'HANDSHAKE_ACCEPTED') throw Object.assign(new Error('SEARCH_AI_ATTACHMENT_RETRY_EXHAUSTED'), { firstClassification: handshake, compactReceipt: compact.receipt, resetReceipt: reset, packReceipt: compactInfo.receipt });
+      // Google Search AI permits file upload only in a fresh 4 Hydrogen session before switching to 4 Carbon.
+      async function openFreshSessionAndPrepare(attachList, handshakeKind, prepOpts) {
+        const forceReload = Boolean(prepOpts && prepOpts.forceReload);
+        let skipGoto = false;
+        if (!forceReload) {
+          const curUrl = String(page.url() || '').toLowerCase();
+          if (curUrl.includes('google.com/ai') && !curUrl.includes('arv=4')) {
+            const pageClean = await page.evaluate(function() {
+              const hasTurns = document.querySelectorAll('[data-message-author-role],model-response,user-query,[data-query],[class*="assistant" i],[class*="response" i]').length > 0;
+              const hasChips = document.querySelectorAll('[aria-label*="Remove" i],[aria-label*="Hiq" i],[aria-label*="Fshi" i],[data-file-name]').length > 0;
+              return !hasTurns && !hasChips;
+            }).catch(function() { return false; });
+            skipGoto = pageClean;
+          }
         }
+        if (!skipGoto) {
+          await page.goto(GOOGLE_SEARCH_AI_URL, { waitUntil: 'domcontentloaded', timeout: 45000 });
+        } else {
+          console.error('[SEARCH_AI_SKIP_REDUNDANT_GOTO] url=' + page.url());
+        }
+        await page.locator('textarea.ITIRGe:visible,textarea[placeholder*="Ask" i]:visible,textarea[placeholder*="Pyet" i]:visible,textarea:visible').last().waitFor({ state: 'visible', timeout: 15000 });
+        await selectGoogleSearchAiModel(page, 'hydrogen', tabKey);
+        if (await checkAuthExpired(page, tabKey)) {
+          await captureSupportEvidence(page, cleanRoot, tabKey, 'AUTH_EXPIRED', 'Google Search AI requires login.');
+        }
+        const activeFiles = Array.isArray(attachList) ? attachList.filter(Boolean) : [];
+        if (activeFiles.length) {
+          await attachFilesToSearchAiClean(page, activeFiles);
+          let handshakeText = await sendTurnAndExtract(
+            buildSearchAiCleanPrompt(handshakeKind || 'handshake'),
+            { expectedKind: 'handshake', timeoutMs: 60000 }
+          );
+          console.error('[SEARCH_AI_HANDSHAKE_LOG] text=' + JSON.stringify(handshakeText));
+          let handshake = classifyAttachmentHandshake(handshakeText, { attachmentVerified: true, alerts: [] }, classifyFailure);
+          if (handshake.class !== 'HANDSHAKE_ACCEPTED') {
+            if (handshake.code !== 'WEB_PAYLOAD_REJECTED_OR_OVERSIZED') {
+              throw Object.assign(new Error(handshake.code), { classification: handshake });
+            }
+            await collectGeminiTerminalDiagnostics({ page: page, targetFrame: page, tabKey: tabKey, projectRoot: cleanRoot, dispatchId: 'search-handshake-' + Date.now(), errorCode: handshake.code, state: {}, elapsedMs: 0, progressAgeMs: 0 }).catch(function() {});
+            const reset = await resetChatVerified({ page: page, targetFrame: page, tabKey: tabKey, projectRoot: cleanRoot, reason: handshake.code });
+            if (!reset || reset.status !== 'CHAT_RESET_VERIFIED') throw new Error('CHAT_RESET_VERIFICATION_FAILED');
+            const compactInfo = packWorkspace(cleanRoot, PACK_MODES.RETRY_COMPACT);
+            const compactSource = fs.readFileSync(path.join(exchangeDir, 'project_bundle.txt'), 'utf8');
+            const compact = assembleFinalContextArtifact({ header: 'PROJECT CONTEXT BUNDLE RETRY', taskMetadata: opts.userRequest || '', workspace: compactSource, manifest: 'mode=RETRY_COMPACT' }, PACK_MODES.RETRY_COMPACT);
+            validateFinalTextArtifact(compact.text, PACK_MODES.RETRY_COMPACT);
+            fs.writeFileSync(master, compact.text, 'utf8');
+            await attachFilesToSearchAiClean(page, [master]);
+            handshakeText = await sendTurnAndExtract(
+              buildSearchAiCleanPrompt(handshakeKind || 'handshake'),
+              { expectedKind: 'handshake', timeoutMs: 60000 }
+            );
+            handshake = classifyAttachmentHandshake(handshakeText, { attachmentVerified: true, alerts: [] }, classifyFailure);
+            if (handshake.class !== 'HANDSHAKE_ACCEPTED') {
+              throw Object.assign(new Error('SEARCH_AI_ATTACHMENT_RETRY_EXHAUSTED'), { firstClassification: handshake, compactReceipt: compact.receipt, resetReceipt: reset, packReceipt: compactInfo.receipt });
+            }
+          }
+        }
+        await selectGoogleSearchAiModel(page, 'carbon', tabKey);
+        await page.waitForTimeout(1000);
       }
 
-      await selectGoogleSearchAiModel(page, 'carbon', tabKey);
-      await page.waitForTimeout(1000);
+      await openFreshSessionAndPrepare(files, isPlannerTask ? 'handshake' : 'handshakeReview');
 
       if (isPlannerTask) {
+        const finalizePlan = function(validText) {
+          tabAuthStatus[tabKey] = 'ACTIVE';
+          tabActiveModel[tabKey] = GOOGLE_SEARCH_AI_DISPLAY_LABEL;
+          return ['# PLANI ARKITEKTUROR DHE SPECIFIKIMI I EKZEKUTIMIT (MULTI-AI RELAY)', 'Projekti: ' + path.basename(cleanRoot), 'Data: ' + new Date().toISOString(), ' ', validText].join(NL);
+        };
+
+        const validateOrRetryPlan = async function(initialText) {
+          let candidate = initialText;
+          for (let retryIdx = 0; retryIdx <= 1; retryIdx++) {
+            const check = validatePlanOutput(candidate, { requiresFiles: true });
+            console.error('[SEARCH_AI_PLAN_VALIDATION] valid=' + check.ok + ' gates=' + check.gates + ' missing=' + check.missing.join(','));
+            if (check.ok) return finalizePlan(check.text);
+            if (retryIdx === 1) break;
+            candidate = await sendTurnAndExtract(buildSearchAiCleanPrompt('planRetry', { missing: check.missing }), { expectedKind: 'plan' });
+          }
+          throw new Error('PLANNER_ESCALATION_FAILED: INVALID_PLAN_STRUCTURE');
+        };
+
+        if (opts.askFirst === true) {
+          const askPrompt = buildSearchAiCleanPrompt('planAskFirst', { userRequest: opts.userRequest || opts.promptText });
+          let round1Text = '';
+          let lastAskErr = '';
+          for (let attempt = 1; attempt <= 2; attempt++) {
+            try {
+              round1Text = await sendTurnAndExtract(askPrompt, { expectedKind: 'planAskFirst' });
+              lastAskErr = '';
+              break;
+            } catch (err) {
+              lastAskErr = err.message;
+              if (/WEB_QUOTA_OR_LIMIT_ERROR/.test(lastAskErr)) throw err;
+              if (/(NO_RESPONSE_AVAILABLE|BLANK_ASSISTANT_TURN|SERVICE_ERROR)/.test(lastAskErr) && attempt === 1) {
+                await openFreshSessionAndPrepare(files, 'handshake', { forceReload: true });
+              } else {
+                throw err;
+              }
+            }
+          }
+          if (lastAskErr) throw new Error('PLANNER_ESCALATION_FAILED: ' + lastAskErr);
+
+          const needReq = parseNeedFilesResponse(round1Text);
+          if (!needReq.needsFiles) {
+            return await validateOrRetryPlan(round1Text);
+          }
+
+          if (opts.delegateNeedFilesToCaller === true) {
+            console.error('[SEARCH_AI_ASK_FIRST_DELEGATING] count=' + needReq.files.length + ' files=' + needReq.files.join(','));
+            return round1Text;
+          }
+
+          console.error('[SEARCH_AI_ASK_FIRST_NEED_FILES] count=' + needReq.files.length + ' files=' + needReq.files.join(','));
+          const resolvedInfo = resolveRequestedProjectFiles(cleanRoot, needReq.files, { knownFiles: opts.knownFiles });
+          if (resolvedInfo.resolved.length === 0) {
+            const retryMissingText = await sendTurnAndExtract(
+              buildSearchAiCleanPrompt('planRetry', { missing: ['valid_existing_file_paths'] }) +
+              NL + 'Këto rrugë të kërkuara nuk ekzistojnë në projekt: ' + resolvedInfo.missing.join(', ') + '. Bazohu te arkitektura e bashkëngjitur.',
+              { expectedKind: 'plan' }
+            );
+            return await validateOrRetryPlan(retryMissingText);
+          }
+
+          const reqSummary = String(opts.userRequest || opts.promptText || '').trim().slice(0, 3000);
+          const needChunks = partitionNeedFilesIntoChunks(resolvedInfo.resolved, 160 * 1024).slice(0, 6);
+          if (needChunks.length === 1) {
+            const needPath = path.join(exchangeDir, 'planning_need_files.txt');
+            const singleBody = [
+              '=== RAUNDI 2: SKEDARET E KERKUAR ===',
+              reqSummary ? ('KËRKESA KRYESORE:' + NL + reqSummary) : '',
+              needChunks[0].text
+            ].filter(Boolean).join(NL + NL);
+            fs.writeFileSync(needPath, singleBody, 'utf8');
+            await openFreshSessionAndPrepare([needPath], 'handshake', { forceReload: true });
+            const round2Text = await sendTurnAndExtract(
+              buildSearchAiCleanPrompt('planFromNeedFiles', { missing: resolvedInfo.missing }),
+              { expectedKind: 'plan', timeoutMs: 180000 }
+            );
+            return await validateOrRetryPlan(round2Text);
+          }
+
+          console.error('[SEARCH_AI_NEED_CHUNKS] chunks=' + needChunks.length + ' totalBytes=' + resolvedInfo.totalBytes);
+          const collectedSummaries = [];
+          for (const chunk of needChunks) {
+            const chunkPath = path.join(exchangeDir, 'planning_need_chunk_' + chunk.chunkIndex + '.txt');
+            const chunkBody = [
+              '=== RAUNDI 3: NEED_FILES CHUNK ' + chunk.chunkIndex + '/' + needChunks.length + ' ===',
+              reqSummary ? ('KËRKESA KRYESORE:' + NL + reqSummary) : '',
+              chunk.text
+            ].filter(Boolean).join(NL + NL);
+            fs.writeFileSync(chunkPath, chunkBody, 'utf8');
+            await openFreshSessionAndPrepare([chunkPath], 'handshake', { forceReload: true });
+            const chunkSummary = await sendTurnAndExtract(
+              buildSearchAiCleanPrompt('needChunkSummary', {
+                chunkIndex: chunk.chunkIndex,
+                totalChunks: needChunks.length,
+                files: chunk.files
+              }),
+              { expectedKind: 'chunk', timeoutMs: 150000 }
+            );
+            collectedSummaries.push(
+              '=== SUMMARY NEED_CHUNK ' + chunk.chunkIndex + '/' + needChunks.length + ' (' + chunk.files.join(', ') + ') ===' + NL + String(chunkSummary || '').trim()
+            );
+          }
+
+          const finalNeedPath = path.join(exchangeDir, 'planning_final_need_context.txt');
+          const archSnippet = fs.existsSync(master) ? fs.readFileSync(master, 'utf8').slice(0, 50000) : '';
+          const finalNeedBody = [
+            '=== FINAL ASK-FIRST PLANNING CONTEXT ===',
+            reqSummary ? ('KËRKESA KRYESORE:' + NL + reqSummary) : '',
+            archSnippet ? ('=== HARTA ARKITEKTURORE ===' + NL + archSnippet) : '',
+            '=== PERMBLEDHJET E PJESEVE (1..' + needChunks.length + ') ===',
+            collectedSummaries.join(NL + NL)
+          ].filter(Boolean).join(NL + NL);
+          fs.writeFileSync(finalNeedPath, finalNeedBody, 'utf8');
+          await openFreshSessionAndPrepare([finalNeedPath], 'handshake', { forceReload: true });
+          const finalText = await sendTurnAndExtract(
+            buildSearchAiCleanPrompt('planFromChunkSummaries', {
+              totalChunks: needChunks.length,
+              missing: resolvedInfo.missing
+            }),
+            { expectedKind: 'plan', timeoutMs: 180000 }
+          );
+          return await validateOrRetryPlan(finalText);
+        }
+
         let prompt = buildSearchAiCleanPrompt('plan');
         let lastError = '';
         for (let attempt = 1; attempt <= 2; attempt++) {
@@ -561,26 +1115,16 @@ function createGoogleSearchEngine(runtimeContext) {
             const check = validatePlanOutput(text, { requiresFiles: true });
             console.error('[SEARCH_AI_PLAN_VALIDATION] valid=' + check.ok + ' gates=' + check.gates + ' missing=' + check.missing.join(','));
             if (check.ok) {
-              tabAuthStatus[tabKey] = 'ACTIVE';
-              tabActiveModel[tabKey] = GOOGLE_SEARCH_AI_DISPLAY_LABEL;
-              return ['# PLANI ARKITEKTUROR DHE SPECIFIKIMI I EKZEKUTIMIT (MULTI-AI RELAY)', 'Projekti: ' + path.basename(cleanRoot), 'Data: ' + new Date().toISOString(), ' ', check.text].join(NL);
+              return finalizePlan(check.text);
             }
             lastError = 'INVALID_PLAN_STRUCTURE';
             prompt = buildSearchAiCleanPrompt('planRetry', { missing: check.missing });
           } catch (err) {
             lastError = err.message;
             if (/WEB_QUOTA_OR_LIMIT_ERROR/.test(lastError)) throw err;
-            if (/NO_RESPONSE_AVAILABLE|BLANK_ASSISTANT_TURN/.test(lastError)) {
-              await page.goto(GOOGLE_SEARCH_AI_URL, { waitUntil: 'domcontentloaded', timeout: 45000 });
-              await page.waitForTimeout(2500);
-              await selectGoogleSearchAiModel(page, 'hydrogen', tabKey);
-              await attachFilesToSearchAiClean(page, files);
-              await sendTurnAndExtract(buildSearchAiCleanPrompt('handshake'), { expectedKind: 'handshake', timeoutMs: 60000, minNeeded: 5 });
-              await selectGoogleSearchAiModel(page, 'carbon', tabKey);
-              await page.waitForTimeout(1000);
+            if (/(NO_RESPONSE_AVAILABLE|BLANK_ASSISTANT_TURN|SERVICE_ERROR)/.test(lastError) && attempt === 1) {
+              await openFreshSessionAndPrepare(files, 'handshake', { forceReload: true });
               prompt = buildSearchAiCleanPrompt('plan');
-            } else if (/SERVICE_ERROR/.test(lastError)) {
-              await page.waitForTimeout(2500);
             } else throw err;
           }
         }
@@ -611,6 +1155,9 @@ function createGoogleSearchEngine(runtimeContext) {
     classifySearchAiNoResponse,
     attachFilesToSearchAiClean,
     validatePlanOutput,
+    parseNeedFilesResponse,
+    resolveRequestedProjectFiles,
+    partitionNeedFilesIntoChunks,
     classifyAttachmentHandshake: function(text, telemetry) { return classifyAttachmentHandshake(text, telemetry, classifyFailure); },
     buildSearchAiCleanPrompt,
     searchAiTextFingerprint,
@@ -622,8 +1169,13 @@ module.exports = {
   createGoogleSearchEngine,
   GOOGLE_SEARCH_AI_URL,
   validatePlanOutput,
+  parseNeedFilesResponse,
+  resolveRequestedProjectFiles,
+  partitionNeedFilesIntoChunks,
   classifyAttachmentHandshake,
   buildSearchAiCleanPrompt,
   searchAiTextFingerprint,
-  classifySearchAiNoResponse
+  classifySearchAiNoResponse,
+  isSearchAiActivelyGenerating,
+  countSearchAiTextLines
 };
